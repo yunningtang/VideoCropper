@@ -400,6 +400,7 @@ class Analyzer:
         self.n_full = 0
         self.n_rescued = 0
         self.n_cuts = 0
+        self.frame_area = 1 << 30
         self.all_tracks: list[Track] = []  # after _identify: the tracks that were not junk
         self.junk_log: list[tuple] = []     # (loser, winner, rule) for diagnosis
         self.misses: list[tuple] = []   # (box, strip signature, t) of corners where no name was found
@@ -423,7 +424,10 @@ class Analyzer:
         """Tiles that can matter for the timeline: labelled ones, ones whose label is
         off-screen, and unlabelled ones known to be live video (unless they are just a
         piece of a bigger tile)."""
-        solid = [o for o in obs if o.name or self._is_live(o)]
+        # (a box over most of the screen is the shared slide area, not a tile that could
+        # make the windows inside it irrelevant)
+        solid = [o for o in obs if (o.name or self._is_live(o))
+                 and (o.box[2] - o.box[0]) * (o.box[3] - o.box[1]) < 0.7 * self.frame_area]
         # unnamed tiles must have been seen in place a few times: detections that flicker
         # in and out would otherwise send the frame-by-frame search chasing them
         return [o for o in obs if o.name
@@ -546,7 +550,8 @@ class Analyzer:
                 elif not o.name and _ncc(n, o) < 0.5:
                     ok = False
             if not ok:
-                if id(o) in rel_ids:
+                # a window that has sat there for a few samples and is gone now: look again
+                if id(o) in rel_ids or o.streak >= 3:
                     return None
                 continue
             out.append(n)
@@ -796,6 +801,7 @@ class Analyzer:
             ds = 2 if H >= 900 else 1
             acc_size = (W // ds, H // ds)
             self.tol = max(3, round(SAME_BOX_PX * H / 1080))
+            self.frame_area = W * H
             fps = float(vs.average_rate or 25)
             duration = float(vs.duration * vs.time_base) if vs.duration else (container.duration or 0) / 1e6
             samples: list[tuple[float, list[Obs]]] = []
@@ -856,12 +862,17 @@ class Analyzer:
         for t, obs in samples:
             known = [o for o in obs if o.pid is not None]
             extra = []
-            for o in obs:
-                if o.pid is not None or o.name or not live_tid.get(o.tid, False):
-                    continue
+            # unassigned windows go out too: live ones, and ones that at least held still
+            # for a few samples (the timeline can take a window of the child's size by
+            # elimination even when it never got to be "live")
+            cands = [o for o in obs if o.pid is None and not o.name
+                     and (live_tid.get(o.tid, False) or len(self.tracks[o.tid].obs) >= 4 if o.tid in self.tracks else False)]
+            for o in sorted(cands, key=lambda o: (not live_tid.get(o.tid, False), -o.score)):
                 if any(_inside(o.box, q.box) or iou(o.box, q.box) >= 0.5 for q in known + extra):
                     continue  # the same window measured again, or a piece of it
                 extra.append(o)
+                if len(extra) >= 6:
+                    break
             tiles = [{"box": list(o.box), "pid": o.pid, "tid": o.tid, "src": o.src, "clip": o.clip, "cut": o.cut,
                       "flat": o.flat, "score": round(o.score, 2), "live": bool(live_tid.get(o.tid, False))}
                      for o in known + extra]

@@ -32,11 +32,15 @@ SEARCH = 0.4       # search this share of the box size around the previous place
 SCALES = (0.88, 0.92, 0.96, 1.0, 1.04, 1.08, 1.12)
 MIN_MATCH = 0.45   # correlation below which the window is lost in that frame
 SNAP_EVERY = 4     # frames: how often the geometric finder is asked to tighten the box
-SNAP_IOU = 0.6
+SNAP_IOU = 0.8     # a geometric box this close to the tracked one is the same window, measured exactly
+SMOOTH = 5         # keyframes: median window that removes a measurement flipping between two boxes
+
+
+CACHE_VERSION = "v2"
 
 
 def _key(t0: float, t1: float, a, z) -> str:
-    return f"{t0:.3f}-{t1:.3f}-{','.join(map(str, a))}-{','.join(map(str, z))}"
+    return f"{CACHE_VERSION}:{t0:.3f}-{t1:.3f}-{','.join(map(str, a))}-{','.join(map(str, z))}"
 
 
 def runs(segments: list[dict]) -> list[tuple[int, int]]:
@@ -197,6 +201,15 @@ def _track_window(path: str, t0: float, t1: float, a, z) -> list | None:
     if iou(keys[-1][1], z) < 0.5:
         return None
     keys[-1][1] = list(z)
+    # a running median over the boxes: a measurement that flips between two readings
+    # from frame to frame becomes one steady box, while a real move passes through
+    if len(keys) >= SMOOTH:
+        arr = np.array([b for _, b in keys], dtype=float)
+        half = SMOOTH // 2
+        sm = arr.copy()
+        for i in range(half, len(keys) - half):
+            sm[i] = np.median(arr[i - half:i + half + 1], axis=0)
+        keys = [[t, [int(round(v)) for v in sm[i]]] for i, (t, _) in enumerate(keys)]
     return keys
 
 
@@ -236,19 +249,18 @@ def refine(src: str | Path, segments: list[dict], cache_file: str | Path | None 
                 path = _track_window(str(src), t0, t1, a, z)
             except (OSError, av.FFmpegError):
                 path = None
-            if path is None and j - i >= 2:
-                # the window was seen at places in between: slide through them
-                path = _linear_path(segments, i, j, t0, t1)
-            cache[key] = path or "none"  # "none": an instant switch, left as a cut
+            cache[key] = path or "none"  # "none": not followed (an instant switch): left as cuts
             changed = True
         if not path or path == "none":  # not computed yet, or not a drag: keep the steps
-            out.extend(segments[i:j + 1])
-            pos = j + 1
+            # (segment i may already be out as the previous run's tail; segment j is left
+            # to the next run or the final extend)
+            out.extend(segments[max(i, pos):j])
+            pos = max(pos, j)
             continue
         flags = sorted(set(f for s in segments[i:j + 1] for f in s["flags"]) | {"moving"})
         moving = {"start": round(t0, 4), "end": round(t1, 4), "box": list(a), "path": path, "cut": None,
                   "status": "ok", "flags": flags, "review": any(s.get("review") for s in segments[i:j + 1])}
-        if pos == i + 1 and out and out[-1].get("_src") is i:
+        if pos == i + 1 and out and out[-1].get("_src") == i:
             # this run starts on the segment the previous run ended on: shorten that tail
             out[-1]["end"] = round(t0, 4)
             if out[-1]["end"] - out[-1]["start"] <= 1e-6:

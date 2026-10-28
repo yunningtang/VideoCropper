@@ -16,7 +16,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 6        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 7        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
 
@@ -25,7 +25,7 @@ def _shift(a, b) -> float:
     """How far the centre moved between two boxes (px). Two measurements of one window
     differ in size, not in place; a window being dragged keeps its size and moves."""
     return max(abs((a[0] + a[2]) - (b[0] + b[2])), abs((a[1] + a[3]) - (b[1] + b[3]))) / 2
-FILL_SAME = 1.5    # s: bridge a detection gap this short when the box is unchanged across it
+FILL_SAME = 3.0    # s: bridge a detection gap this short when the box is unchanged across it
 FILL_ANY = 0.6     # s: bridge a gap this short even if the box changed (avoids black flashes)
 MIN_AUTO_SHARE = 0.2  # a person must be on screen this much of the video to be cropped without asking
 CONTINUE_GAP = 3.0    # s: an unrecognised window still counts as continuing the child's last one this long after it
@@ -140,6 +140,7 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
     tol = max(3, round(GROUP_TOL * H / 1080))
     rank = {"label": 0, "carry": 0, "anon": 0, "look": 1}
     exp_pids = set(exp_pids or ())
+    single = len(analysis.get("participants", [])) <= 1  # a video where only one person was ever found
 
     # one entry per analysed frame: the child's tile, or why there is none. When the
     # same window was measured twice in a frame, prefer the box that is the size of the
@@ -186,6 +187,17 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
                     t = pool[0]
                     flags.add("inferred")
                 elif pool:
+                    flags.add("unsure")
+            elif single:
+                # nobody else was ever found in this video: a window the size of the child's
+                # last one is the child's (the detector may not have called it live yet)
+                sized = [t for t in s["tiles"] if t["pid"] is None and prev_box is not None
+                         and _sized_like(t["box"], [prev_box]) and not overlaps_peer(t["box"])]
+                pool = sized or ([cands[0]] if len(cands) == 1 and prev_box is None else [])
+                if len(pool) == 1:
+                    t = pool[0]
+                    flags.add("inferred")
+                elif cands:
                     flags.add("unsure")
             elif cands:
                 flags.add("unsure")
