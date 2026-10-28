@@ -16,7 +16,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 5        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 6        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
 
@@ -148,6 +148,7 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
     entries = []
     prev_box = None
     prev_t = -1e9
+    prev_score = 0.0
     prev_others: list = []  # the other people's boxes when the child's box was last known
     for s in analysis["samples"]:
         mine = [t for t in s["tiles"] if t["pid"] == pid]
@@ -199,8 +200,12 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
             box = t["box"]
             # a box that shrank into the previous one is a piece of the same window (an edge
             # inside the picture taken for the border): keep the window
-            if prev_box is not None and t["src"] != "label" and _nested(box, prev_box):
+            # ... unless the smaller box is clearly the better-backed one: then the bigger
+            # box was the mistake (a 16:9 rectangle built on the screen edge around the tile)
+            if prev_box is not None and t["src"] != "label" and _nested(box, prev_box) and t["score"] < prev_score + 0.1:
                 box = prev_box
+            else:
+                prev_score = t["score"]
             prev_box, prev_t = box, s["t"]
             if exp_boxes:
                 prev_others = exp_boxes

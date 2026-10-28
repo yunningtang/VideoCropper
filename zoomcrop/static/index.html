@@ -980,7 +980,12 @@ async function showReview(j) {
     const t = cur();
     if (fa.value !== "" && fb.value !== "" && +fb.value > +fa.value && t >= +fa.value - 0.05 && t <= +fb.value + 0.05) return [+fa.value, Math.min(+fb.value, total)];
     const r = R.reviews.find(r => t >= r.start - 0.05 && t <= r.end + 0.05), s = segAt(t);
-    return r ? [r.start, r.end] : s ? [s.start, s.end] : [Math.max(0, t - 0.5), Math.min(total, t + 0.5)];
+    if (r) return [r.start, r.end];
+    // a fix with nothing marked lands on the segment under the playhead, but never on a
+    // long one as a whole: a slip would then rewrite minutes of good output (mark a span
+    // with I / O for that)
+    if (s && s.end - s.start <= 8) return [s.start, s.end];
+    return [Math.max(0, s ? Math.max(s.start, t - 2) : t - 2), Math.min(total, s ? Math.min(s.end, t + 2) : t + 2)];
   }
   // set the crop for the target span: a box, {mode: "hold"} or null (no child)
   // The newest fix wins: earlier fixes inside the new span go, ones reaching beyond it are
