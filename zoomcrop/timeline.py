@@ -16,7 +16,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 3        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 4        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
 
@@ -45,6 +45,7 @@ FLAG_TEXT = {
     "camera_off": "Camera may be off",
     "steadied": "Jumped elsewhere for a moment and came straight back; the surrounding box is kept",
     "manual": "Set by hand",
+    "moving": "Window on the move; the crop follows it frame by frame",
     "checked": "Looked at and accepted",
 }
 REVIEW_FLAGS = ("held", "unsure", "look", "camera_off")  # "filled" (a sub-second gap bridged with the box before it) is noted, not reviewed
@@ -418,6 +419,10 @@ def write_csv(segments: list[dict], path: str | Path):
         w.writerow(["start_s", "end_s", "duration_s", "status", "x", "y", "width", "height", "flags", "notes"])
         for s in segments:
             b = s["box"]
+            note = "; ".join(FLAG_TEXT.get(f, f) for f in s["flags"])
+            if s.get("path"):
+                e = s["path"][-1][1]
+                note += f" (box at the start; ends at {e[0]},{e[1]} {e[2] - e[0]}x{e[3] - e[1]}; per-frame boxes in the report)"
             w.writerow([s["start"], s["end"], round(s["end"] - s["start"], 4), s["status"],
                         *(([b[0], b[1], b[2] - b[0], b[3] - b[1]]) if b else ["", "", "", ""]),
-                        "|".join(s["flags"]), "; ".join(FLAG_TEXT.get(f, f) for f in s["flags"])])
+                        "|".join(s["flags"]), note])

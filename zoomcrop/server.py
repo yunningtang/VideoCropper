@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 import numpy as np
 
-from . import timeline, work
+from . import motion, timeline, work
 from .analyze import FACE_MIN_VOTES, FACE_SAME, Cancelled, FaceReader, code_version, names_match
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -149,6 +149,7 @@ def load_state():
             try:
                 analysis = read_json(JOBDIR / job["id"] / "analysis.json")
                 segs = timeline.build(analysis, job["child_pid"], job["overrides"], other_people(job))
+                segs = motion.refine(job["src"], segs, JOBDIR / job["id"] / "motion.json", compute=False)
                 (JOBDIR / job["id"] / "segments.json").write_text(json.dumps(segs), encoding="utf-8")
                 job["summary"] = timeline.summarize(segs)
                 job["tl_version"] = timeline.VERSION
@@ -431,10 +432,11 @@ def worker():
                 # name: the previous one may still be open in the browser's player, and
                 # Windows will not let an open file be replaced.
                 out = jdir / f"child_r{job['rev'] + 1}.mp4"
-                info = work.run(work.render_task, (job["src"], str(out), segs, int(settings["out_height"])),
+                info = work.run(work.render_task, (job["src"], str(out), segs, int(settings["out_height"]), str(jdir / "motion.json")),
                                 progress, cancel.is_set)
                 if cancel.is_set():
                     continue
+                segs = info.pop("segments", segs)
                 job["took"]["render"] = round(time.time() - t0, 1)
                 for old in jdir.glob("child*.mp4"):
                     if old != out:
@@ -468,10 +470,14 @@ def worker():
                 t0 = time.time()
                 out = jdir / f"child_r{rev}.mp4"
                 try:
-                    info = work.run(work.render_task, (job["src"], str(out), segs, int(settings["out_height"])),
+                    info = work.run(work.render_task, (job["src"], str(out), segs, int(settings["out_height"]), str(jdir / "motion.json")),
                                     rprogress, cancel.is_set)
                 finally:
                     job["rendering"] = None
+                segs = info.pop("segments", segs)
+                if job["rev"] == rev:  # no fix arrived meanwhile: the refined timeline is the current one
+                    (jdir / "segments.json").write_text(json.dumps(segs), encoding="utf-8")
+                    job["summary"] = timeline.summarize(segs)
                 for old in jdir.glob("child*.mp4"):
                     if old != out:
                         try:
@@ -692,6 +698,7 @@ async def set_overrides(jid: str, request: Request):
     jdir = JOBDIR / jid
     analysis = await asyncio.to_thread(read_json, jdir / "analysis.json")
     segs = timeline.build(analysis, job["child_pid"], clean, other_people(job))
+    segs = motion.refine(job["src"], segs, jdir / "motion.json", compute=False)  # cached drags only: instant
     with lock:
         job["overrides"] = clean
         job["rev"] += 1

@@ -78,12 +78,16 @@ def analyze_task(src: str, jdir: str, known_faces: list, ppid: int, q):
         q.put(("error", traceback.format_exc()))
 
 
-def render_task(src: str, dst: str, segments: list, out_h: int, ppid: int, q):
+def render_task(src: str, dst: str, segments: list, out_h: int, motion_cache: str, ppid: int, q):
     _die_with_parent(ppid)
     _background_priority()
     try:
+        from .motion import refine
         from .render import render
+        # windows on the move are followed frame by frame first (cached per video)
+        segments = refine(src, segments, motion_cache)
         info = render(src, dst, segments, out_h=out_h, progress=lambda p: q.put(("progress", float(p))))
+        info["segments"] = segments
         q.put(("done", info))
     except BaseException:
         q.put(("error", traceback.format_exc()))
