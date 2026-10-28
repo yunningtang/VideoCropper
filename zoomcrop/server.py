@@ -414,6 +414,7 @@ def worker():
                 job["took"]["analyze"] = round(time.time() - t0, 1)
                 job["participants"] = res["participants"]
                 job["video"] = res["video"]
+                start_proxy(job)
                 with lock:
                     settled = settle(job, queue_render=False)
                 if not settled:
@@ -963,6 +964,32 @@ def thumb(jid: str, name: str):
     return FileResponse(f)
 
 
+proxy_state: dict[str, dict] = {}  # jid -> {"progress", "error"} while the review copy is being made
+
+
+def start_proxy(job: dict):
+    """Make the review copy of a video in the background (once)."""
+    jid = job["id"]
+    p = JOBDIR / jid / "source.mp4"
+    if p.exists() or jid in proxy_state or not Path(job["src"]).exists():
+        return
+    proxy_state[jid] = {"progress": 0.0, "error": ""}
+
+    def build():
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            work.run(work.proxy_task, (job["src"], str(p)),
+                     lambda v: proxy_state[jid].update(progress=round(float(v), 3)),
+                     lambda: jid not in jobs)
+        except Exception as e:
+            proxy_state[jid]["error"] = f"{type(e).__name__}: {e}"
+            return
+        finally:
+            if jid in proxy_state and not proxy_state[jid].get("error"):
+                proxy_state.pop(jid, None)
+    threading.Thread(target=build, daemon=True).start()
+
+
 def make_proxy(src: str, dst: Path):
     """The same video and audio streams in a new MP4 with the index (moov) first.
     Zoom writes the index at the end, so a browser has to reach the end of the file
@@ -994,18 +1021,26 @@ async def source(jid: str):
     if not p.exists() and not Path(job["src"]).exists():
         raise HTTPException(404, f"The original video is no longer at {job['src']}")
     if not p.exists():
-        lk = proxy_locks.setdefault(jid, threading.Lock())
+        if proxy_state.get(jid, {}).get("error"):
+            return FileResponse(job["src"])  # the copy could not be made: play the original
+        start_proxy(job)
+        raise HTTPException(409, "The review copy is still being prepared.")
+    return FileResponse(p)
 
-        def build():
-            with lk:
-                if not p.exists():
-                    try:
-                        p.parent.mkdir(parents=True, exist_ok=True)
-                        make_proxy(job["src"], p)
-                    except Exception:
-                        pass
-        await asyncio.to_thread(build)
-    return FileResponse(p if p.exists() else job["src"])
+
+@app.get("/api/jobs/{jid}/review_ready")
+def review_ready(jid: str):
+    """Is the review copy there? Starts making it if not. {"ready", "progress", "error"}."""
+    job = get_job(jid)
+    p = JOBDIR / jid / "source.mp4"
+    if p.exists():
+        return {"ready": True, "progress": 1.0, "error": ""}
+    if not Path(job["src"]).exists():
+        return {"ready": False, "progress": 0.0, "error": f"The original video is no longer at {job['src']}"}
+    start_proxy(job)
+    st = proxy_state.get(jid, {"progress": 0.0, "error": ""})
+    # a copy that failed: the page plays the original instead
+    return {"ready": bool(st.get("error")), "progress": st.get("progress", 0.0), "error": st.get("error", "")}
 
 
 _tile_finder = None

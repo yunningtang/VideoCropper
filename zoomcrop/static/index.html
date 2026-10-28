@@ -634,12 +634,12 @@ async function showReview(j) {
     ${head(j, `<label class="labelbox" title="Participant id used to name the exported files">Export as <input type="text" id="labelIn" value="${esc(j.label || "")}" placeholder="${esc(j.name.replace(/\.[^.]+$/, ""))}" maxlength="40"></label>
       <button class="ghost" data-act="pick">Change person</button><button class="ghost" data-act="clone" title="Crop a second participant out of this same recording">Another person…</button><button id="mark"></button><button id="exportOne">Export…</button>`)}
     ${d.notice_text ? `<p class="notice" role="status">${esc(d.notice_text)} If it is not, click Change person.</p>` : ""}
-    <video id="vthumb" muted preload="auto" src="/api/jobs/${j.id}/source" hidden aria-hidden="true"></video>
+    <video id="vthumb" muted preload="auto" hidden aria-hidden="true"></video>
     <div class="ed-left">
       <div class="ed-viewers">
         <div class="viewer"><div class="vlabel"><span>Original</span><span class="vhint">pause, then click the child's window to crop it · drag the red box or a corner</span></div>
           <div class="stage" id="stage" style="aspect-ratio:${V.width}/${V.height}">
-            <video id="vsrc" playsinline preload="auto" aria-label="Original recording" src="/api/jobs/${j.id}/source"></video>
+            <video id="vsrc" playsinline preload="auto" aria-label="Original recording"></video>
             <canvas id="tilelayer"></canvas>
             <div id="box"><i class="h nw"></i><i class="h ne"></i><i class="h sw"></i><i class="h se"></i></div>
             <div id="drawrect"></div><div id="drawlayer"></div><div class="loading" id="loading">Preparing playback…</div></div></div>
@@ -745,6 +745,20 @@ async function showReview(j) {
   vsrc.addEventListener("error", () => { $("#loading").textContent = "This browser cannot play the recording. The cropped result is not affected."; });
   vsrc.addEventListener("loadedmetadata", () => { $("#loading").hidden = true; if (keepT) seek(keepT); });
   vsrc.addEventListener("loadeddata", () => { $("#loading").hidden = true; });
+  // the review copy (small, seekable) is made in the background the first time; wait for it
+  (async function prepare() {
+    const me = R;
+    while (R === me) {
+      let st;
+      try { st = await api(`/api/jobs/${j.id}/review_ready`); } catch (e) { $("#loading").textContent = e.message; await new Promise(r => setTimeout(r, 3000)); continue; }
+      if (st.ready) { vsrc.src = $("#vthumb").src = `/api/jobs/${j.id}/source`; return; }
+      if (st.error) { $("#loading").textContent = st.error; return; }
+      $("#loading").textContent = `Preparing a smooth review copy… ${(st.progress * 100).toFixed(0)}%`;
+      await new Promise(r => setTimeout(r, 1500));
+    }
+  })();
+  // the copy may be smaller than the recording: crop coordinates are scaled to it
+  const PS = el => el.videoWidth ? el.videoWidth / V.width : 1;
   box.classList.add("editable");
   $("#play").onclick = toggle;
   $("#rate").onchange = e => { vsrc.playbackRate = +e.target.value; };
@@ -873,8 +887,9 @@ async function showReview(j) {
           if (c.dataset.box) {
             const [x0, y0, x1, y1] = c.dataset.box.split(",").map(Number), w = x1 - x0, h = y1 - y0;
             const sx0 = Math.max(0, x0), sy0 = Math.max(0, y0), sx1 = Math.min(V.width, x1), sy1 = Math.min(V.height, y1);
-            g.drawImage(vthumb, sx0, sy0, sx1 - sx0, sy1 - sy0, (sx0 - x0) / w * 192, (sy0 - y0) / h * 108, (sx1 - sx0) / w * 192, (sy1 - sy0) / h * 108);
-          } else { g.drawImage(vthumb, 0, 0, V.width, V.height, 0, 0, 192, 108); }
+            const k = PS(vthumb);
+            g.drawImage(vthumb, sx0 * k, sy0 * k, (sx1 - sx0) * k, (sy1 - sy0) * k, (sx0 - x0) / w * 192, (sy0 - y0) / h * 108, (sx1 - sx0) / w * 192, (sy1 - sy0) / h * 108);
+          } else { g.drawImage(vthumb, 0, 0, vthumb.videoWidth || V.width, vthumb.videoHeight || V.height, 0, 0, 192, 108); }
           R.thumbCache[key] = c.toDataURL("image/jpeg", 0.7);
         } catch (err) {}
         next();
@@ -913,7 +928,8 @@ async function showReview(j) {
     const [x0, y0, x1, y1] = e.box, w = x1 - x0, h = y1 - y0;
     const sx0 = Math.max(0, x0), sy0 = Math.max(0, y0), sx1 = Math.min(V.width, x1), sy1 = Math.min(V.height, y1);
     if (sx1 - sx0 < 2 || sy1 - sy0 < 2) return;
-    try { ctx.drawImage(vsrc, sx0, sy0, sx1 - sx0, sy1 - sy0, (sx0 - x0) / w * 640, (sy0 - y0) / h * 360, (sx1 - sx0) / w * 640, (sy1 - sy0) / h * 360); } catch (err) {}
+    const k = PS(vsrc);
+    try { ctx.drawImage(vsrc, sx0 * k, sy0 * k, (sx1 - sx0) * k, (sy1 - sy0) * k, (sx0 - x0) / w * 640, (sy0 - y0) / h * 360, (sx1 - sx0) / w * 640, (sy1 - sy0) / h * 360); } catch (err) {}
   }
   function placeBox(b, manual, ghost) {
     if (!b) { box.style.display = "none"; return; }

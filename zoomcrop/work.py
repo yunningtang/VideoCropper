@@ -78,6 +78,17 @@ def analyze_task(src: str, jdir: str, known_faces: list, ppid: int, q):
         q.put(("error", traceback.format_exc()))
 
 
+def proxy_task(src: str, dst: str, ppid: int, q):
+    _die_with_parent(ppid)
+    _background_priority()
+    try:
+        from .proxy import make_review_copy
+        make_review_copy(src, dst, progress=lambda p: q.put(("progress", float(p))))
+        q.put(("done", {"ok": True}))
+    except BaseException:
+        q.put(("error", traceback.format_exc()))
+
+
 def render_task(src: str, dst: str, segments: list, out_h: int, motion_cache: str, ppid: int, q):
     _die_with_parent(ppid)
     _background_priority()

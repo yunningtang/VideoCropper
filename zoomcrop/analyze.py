@@ -524,20 +524,34 @@ class Analyzer:
         # when the picture inside holds still
         if self._lines_outside(sh, sv, [o.box for o in prev], ds) > self.ref_lines + 0.05 * sh.shape[1]:
             return None
+        # Every known tile is carried, not only the ones that already matter: a window
+        # that appeared a moment ago is not yet "live" and would otherwise vanish for up
+        # to FULL_PERIOD seconds. A tile that matters and is gone forces a full detection;
+        # one that does not is simply dropped.
         out = []
-        for o in rel:
-            if not _sides_present(gray, (o.box[0], o.box[1], o.box[2], o.cut or o.box[3])):
-                return None
-            thumb, mask = _thumb(gray, o.box)
-            n = replace(o, thumb=thumb, mask=mask, flat=_is_flat(gray, o.box), src="carry" if o.name else "anon",
-                        t=t, streak=o.streak + 1, face=None, face_q=0.0)
-            # still the same person in that tile? by label if there is one, else by picture
-            if o.name and not _label_unchanged(gray, o.box, o):
-                return None
-            if not o.name and _ncc(n, o) < 0.5:
-                return None
+        kept = []
+        rel_ids = {id(o) for o in rel}
+        for o in prev:
+            if o.tid is None:
+                continue
+            ok = _sides_present(gray, (o.box[0], o.box[1], o.box[2], o.cut or o.box[3]))
+            n = None
+            if ok:
+                thumb, mask = _thumb(gray, o.box)
+                n = replace(o, thumb=thumb, mask=mask, flat=_is_flat(gray, o.box), src="carry" if o.name else "anon",
+                            t=t, streak=o.streak + 1, face=None, face_q=0.0)
+                # still the same person in that tile? by label if there is one, else by picture
+                if o.name and not _label_unchanged(gray, o.box, o):
+                    ok = False
+                elif not o.name and _ncc(n, o) < 0.5:
+                    ok = False
+            if not ok:
+                if id(o) in rel_ids:
+                    return None
+                continue
             out.append(n)
-        for n, o in zip(out, rel):
+            kept.append(o)
+        for n, o in zip(out, kept):
             self._note(n, o, out)
         return out
 

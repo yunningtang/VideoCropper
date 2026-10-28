@@ -246,16 +246,26 @@ def refine(src: str | Path, segments: list[dict], cache_file: str | Path | None 
             pos = j + 1
             continue
         flags = sorted(set(f for s in segments[i:j + 1] for f in s["flags"]) | {"moving"})
-        head = dict(first, end=round(t0, 4))
-        head.pop("to", None)
-        tail = dict(last, start=round(t1, 4))
         moving = {"start": round(t0, 4), "end": round(t1, 4), "box": list(a), "path": path, "cut": None,
                   "status": "ok", "flags": flags, "review": any(s.get("review") for s in segments[i:j + 1])}
-        for s in (head, moving, tail):
-            if s["end"] - s["start"] > 1e-6:
-                out.append(s)
+        if pos == i + 1 and out and out[-1].get("_src") is i:
+            # this run starts on the segment the previous run ended on: shorten that tail
+            out[-1]["end"] = round(t0, 4)
+            if out[-1]["end"] - out[-1]["start"] <= 1e-6:
+                out.pop()
+        else:
+            head = dict(first, end=round(t0, 4))
+            head.pop("to", None)
+            if head["end"] - head["start"] > 1e-6:
+                out.append(head)
+        out.append(moving)
+        tail = dict(last, start=round(t1, 4), _src=j)
+        if tail["end"] - tail["start"] > 1e-6:
+            out.append(tail)
         pos = j + 1
     out.extend(segments[pos:])
+    for s in out:
+        s.pop("_src", None)
     if changed and cache_file:
         try:
             cache_file.parent.mkdir(parents=True, exist_ok=True)
