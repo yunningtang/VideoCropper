@@ -15,7 +15,7 @@ import os
 import cv2
 import numpy as np
 
-from .detect import ASPECT, Tile, _snap, iou
+from .detect import ASPECT, Tile, _snap, _title_bar_end, iou
 
 MODEL_FILE = Path(__file__).resolve().parent / "models" / "tiles.onnx"
 CONF = 0.35     # detections below this confidence are dropped
@@ -77,6 +77,13 @@ class TileDetector:
             # says how far
             sides = "".join(s for s, on in (("t", y0 > 2), ("b", y1 < H - 2), ("l", x0 > 2), ("r", x1 < W - 2)) if on)
             x0, y0, x1, y1 = _snap(gray, (max(0, x0), max(0, y0), min(W, x1), min(H, y1)), sides, win=8)
+            # a floating window shows a dark title bar above the picture while the mouse
+            # is over it; the model's box takes it in, the crop should not
+            if "t" in sides and y1 - y0 > 0:
+                yt = _title_bar_end(gray, x0, x1, y0, max(16, int(H * 0.06)))
+                if yt > y0:
+                    y0 = yt
+                    y1 = min(H, y0 + round((x1 - x0) / ASPECT)) if "b" in sides else y1
             clip = ""
             if "t" not in sides and "b" in sides:
                 y0, clip = y1 - round((x1 - x0) / ASPECT), "top"
@@ -109,8 +116,10 @@ def merge(learned: list[Tile], geometric: list[Tile]) -> list[Tile]:
         of it. A geometric box of another size is a piece of the tile or a box grown
         into the slide; one of the same size shifted further is the finder's guess of a
         tile running off-screen, both phantoms."""
-        if abs(g.w - tl.w) > 0.12 * tl.w or abs(g.h - tl.h) > 0.12 * tl.h:
+        if abs(g.w - tl.w) > 0.08 * tl.w or abs(g.h - tl.h) > 0.08 * tl.h:
             return False
+        if g.clip and not tl.clip:
+            return False  # a box running off-screen is not the window the model sees whole
         dx = abs((g.x0 + g.x1) - (tl.x0 + tl.x1)) / 2
         dy = abs((g.y0 + g.y1) - (tl.y0 + tl.y1)) / 2
         return dx <= 0.12 * tl.w and dy <= 0.12 * tl.h
