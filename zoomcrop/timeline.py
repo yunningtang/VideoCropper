@@ -16,7 +16,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 7        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 8        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
 
@@ -123,10 +123,10 @@ def _fit_aspect(box, aspect=16 / 9):
     return [int(x0), int(round(cy - h / 2)), int(x1), int(round(cy - h / 2)) + int(round(h))]
 
 
-def _sized_like(b, others) -> bool:
+def _sized_like(b, others, tol: float = 0.06) -> bool:
     """Same size as one of the other boxes: Zoom draws the tiles of a strip alike."""
     w, h = b[2] - b[0], b[3] - b[1]
-    return any(abs((q[2] - q[0]) - w) <= 0.06 * w and abs((q[3] - q[1]) - h) <= 0.06 * h for q in others)
+    return any(abs((q[2] - q[0]) - w) <= tol * w and abs((q[3] - q[1]) - h) <= tol * h for q in others)
 
 
 def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
@@ -192,7 +192,7 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
                 # nobody else was ever found in this video: a window the size of the child's
                 # last one is the child's (the detector may not have called it live yet)
                 sized = [t for t in s["tiles"] if t["pid"] is None and prev_box is not None
-                         and _sized_like(t["box"], [prev_box]) and not overlaps_peer(t["box"])]
+                         and _sized_like(t["box"], [prev_box], 0.2) and not overlaps_peer(t["box"])]  # a toolbar may cut a strip off
                 pool = sized or ([cands[0]] if len(cands) == 1 and prev_box is None else [])
                 if len(pool) == 1:
                     t = pool[0]

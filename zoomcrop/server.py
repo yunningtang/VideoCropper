@@ -1064,10 +1064,22 @@ def tile_around(src: str, t: float, x: float, y: float):
             return None
         bgr = frame.to_ndarray(format="bgr24")
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    tiles = find_tiles(gray)
-    if _tile_finder is not None:
-        tiles = merge(_tile_finder.detect(bgr, gray), tiles)
-    inside = [tl for tl in tiles if tl.x0 <= x <= tl.x1 and tl.y0 <= y <= tl.y1]
+    W = gray.shape[1]
+    learned = _tile_finder.detect(bgr, gray) if _tile_finder is not None else []
+    geometric = find_tiles(gray)
+    hit = lambda tl: tl.x0 <= x <= tl.x1 and tl.y0 <= y <= tl.y1
+    # The model sees the whole window even when a toolbar or menu cuts into it, so its
+    # box comes first; a geometric box only when it agrees with it (exact edges) or when
+    # the model saw nothing there. Scraps narrower than a tenth of the screen are never
+    # "the window": a click inside a tile must not land on a rectangle inside the picture.
+    model = [tl for tl in learned if hit(tl)]
+    if model:
+        tl = min(model, key=lambda k: (k.x1 - k.x0) * (k.y1 - k.y0))
+        twin = [g for g in geometric if hit(g) and abs(g.w - tl.w) <= 0.12 * tl.w and abs(g.h - tl.h) <= 0.12 * tl.h]
+        if twin:
+            tl = max(twin, key=lambda g: g.score)
+        return [int(tl.x0), int(tl.y0), int(tl.x1), int(tl.y1)]
+    inside = [tl for tl in geometric if hit(tl) and tl.w >= 0.1 * W]
     if not inside:
         return None
     tl = min(inside, key=lambda k: (k.x1 - k.x0) * (k.y1 - k.y0))
