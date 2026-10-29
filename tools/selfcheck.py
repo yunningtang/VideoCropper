@@ -61,9 +61,13 @@ def check_job(jdir: str, step: float) -> dict:
             n += 1
             bgr = fr.to_ndarray(format="bgr24")
             gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-            tiles = find_tiles(gray)
+            # every box any finder sees: the merge can drop the right one (a model box
+            # cut in two beats the geometric whole), and that is not the timeline's fault
+            geo = find_tiles(gray)
+            tiles = list(geo)
             if det is not None:
-                tiles = merge(det.detect(bgr, gray), tiles)
+                learned = det.detect(bgr, gray)
+                tiles += learned + merge(learned, geo)
             seg = next((s for s in segs if s["start"] <= t < s["end"]), None)
             b = motion.box_at(seg, t) if seg else None
             if b is None:

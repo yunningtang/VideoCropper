@@ -91,9 +91,10 @@ def analysis(vid):
 
 
 def box_at(segs, t):
+    from zoomcrop.motion import box_at as at
     for s in segs:
         if s["start"] <= t < s["end"]:
-            return s["box"]
+            return at(s, t)
     return None
 
 

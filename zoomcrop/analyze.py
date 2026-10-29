@@ -20,6 +20,8 @@ Three layers, kept apart so that a mistake in one does not spread to the others:
 """
 from __future__ import annotations
 
+import os
+
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -917,8 +919,7 @@ class Analyzer:
         #    - one box inside the other: the outer one, if it shows motion outside the
         #      inner box (a picture frame or door inside a camera view); otherwise the
         #      inner one (a box that grew into the static slide next to the tile);
-        #    - boxes of about the same size: the one with the better-backed borders over
-        #      its lifetime, then the longer-lived one.
+        #    - boxes of about the same size: the longer-lived one.
         junk: set[int] = set()
         byframe: dict[int, list[Obs]] = {}
         for tr in tracks:
@@ -926,7 +927,6 @@ class Analyzer:
                 i = frame_of.get(id(o))
                 if i is not None:
                     byframe.setdefault(i, []).append(o)
-        mean_score = {tr.id: float(np.mean([o.score for o in tr.obs])) for tr in tracks}
         has_face = {tr.id: any(o.face is not None for o in tr.keep) for tr in tracks}
         solid = {tr.id for tr in tracks if tr.live or has_face[tr.id] or names[tr.id]}
 
@@ -944,9 +944,6 @@ class Analyzer:
                          and same_size(q.box, o.box) and not _takes_in(rival, q.box)
                          for q in byframe.get(frame_of.get(id(o), -1), []))
             return n / len(tr.obs)
-
-        def weight(tr: Track) -> float:
-            return len(tr.obs) * (1.5 if has_face[tr.id] else 1.0)
 
         # A box around a live tile that itself only "moves" where that tile is (the whole
         # shared screen, a slide region) is not a window; the face seen in it is the tile's.
@@ -1019,11 +1016,8 @@ class Analyzer:
                 elif _inside(bo, bt, ratio=0.85):
                     loser = tr if (outside_active(tr, other) < 0.3 and (other.live or has_face[rid])
                                    and dur_o >= 0.5 * dur_t) else other
-                elif abs(weight(tr) - weight(other)) > 0.3 * max(weight(tr), weight(other)):
-                    loser = tr if weight(tr) < weight(other) else other
-                elif abs(mean_score[tr.id] - mean_score[rid]) > 0.05:
-                    loser = tr if mean_score[tr.id] < mean_score[rid] else other
                 else:
+                    # the same window measured twice: the longer-lived measurement is it
                     loser = other if len(tr.obs) >= len(other.obs) else tr
                 # a short overlap cannot take down a long track: the loser must spend most
                 # of its life next to the winner
@@ -1031,7 +1025,7 @@ class Analyzer:
                     continue
                 junk.add(loser.id)
                 self.junk_log.append((loser.id, (tr if loser is other else other).id,
-                                      "size" if max(st, so) >= 0.5 and min(st, so) < 0.2 else "nested" if _inside(bt, bo, ratio=0.85) or _inside(bo, bt, ratio=0.85) else "score"))
+                                      "size" if max(st, so) >= 0.5 and min(st, so) < 0.2 else "nested" if _inside(bt, bo, ratio=0.85) or _inside(bo, bt, ratio=0.85) else "longer"))
                 if loser is tr:
                     break
         tracks = [tr for tr in tracks if tr.id not in junk]

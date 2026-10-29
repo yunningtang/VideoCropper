@@ -102,6 +102,12 @@ class TileDetector:
         return tiles
 
 
+def _overlap(a: Tile, b: Tile) -> float:
+    ix = max(0, min(a.x1, b.x1) - max(a.x0, b.x0))
+    iy = max(0, min(a.y1, b.y1) - max(a.y0, b.y0))
+    return ix * iy
+
+
 def merge(learned: list[Tile], geometric: list[Tile]) -> list[Tile]:
     """The learned boxes come first; geometric boxes that overlap none of them are kept
     (they are exact when they exist). A geometric box that agrees with a learned one
@@ -133,6 +139,21 @@ def merge(learned: list[Tile], geometric: list[Tile]) -> list[Tile]:
         ix = max(0, min(g.x1, tl.x1) - max(g.x0, tl.x0))
         iy = max(0, min(g.y1, tl.y1) - max(g.y0, tl.y0))
         return ix * iy >= 0.8 * tl.w * tl.h and g.w * g.h <= 1.6 * tl.w * tl.h
+
+    # The model can cut one window in two along a strong edge inside its picture (a
+    # bed frame, a shelf): two boxes of the wrong shape, stacked or side by side, that a
+    # well-backed 16:9 geometric box holds and that between them fill it. That box is
+    # the window.
+    learned = list(learned)
+    for g in geometric:
+        if g.score < 0.9 or abs(g.w / g.h - ASPECT) > 0.04 * ASPECT:
+            continue
+        parts = [tl for tl in learned if abs(tl.w / tl.h - ASPECT) >= 0.08 * ASPECT and _overlap(g, tl) >= 0.8 * tl.w * tl.h]
+        if len(parts) < 2 or sum(tl.w * tl.h for tl in parts) < 0.7 * g.w * g.h:
+            continue
+        learned = [tl for tl in learned if tl not in parts]
+        learned.append(Tile(g.x0, g.y0, g.x1, g.y1, max([g.score] + [tl.score for tl in parts]), g.clip, g.cut, src="both"))
+        used.add(id(g))
 
     for tl in learned:
         # the model's box can be off by a sidebar's width (icons next to the tile get
