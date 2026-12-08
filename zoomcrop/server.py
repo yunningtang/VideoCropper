@@ -260,6 +260,12 @@ def load_state():
             continue
         jobs[job["id"]] = job
         cancels[job["id"]] = threading.Event()
+        if "code" not in job:
+            try:
+                made = (JOBDIR / job["id"] / "analysis.json").stat().st_mtime
+                job["code"] = CODE if made >= LEGACY_CUTOFF else "older"
+            except OSError:
+                pass
         # resume whatever was interrupted by the last shutdown
         job["rendering"] = None
         job["rerender_queued"] = False
@@ -274,12 +280,18 @@ def load_state():
                 analysis = read_json(JOBDIR / job["id"] / "analysis.json")
                 segs = timeline.build(analysis, job["child_pid"], job["overrides"], other_people(job))
                 segs = motion.refine(job["src"], segs, JOBDIR / job["id"] / "motion.json", compute=False)
+                shape = lambda ss: [(s["start"], s["end"], s["box"], s.get("cut"), s.get("to"), bool(s.get("path"))) for s in ss]
+                try:
+                    moved = shape(read_json(JOBDIR / job["id"] / "segments.json")) != shape(segs)
+                except (OSError, ValueError, KeyError):
+                    moved = True
                 (JOBDIR / job["id"] / "segments.json").write_text(json.dumps(segs), encoding="utf-8")
                 job["summary"] = timeline.summarize(segs)
                 job["tl_version"] = timeline.VERSION
-                job["rev"] += 1
-                job["rerender_queued"] = True
-                tasks.put((job["id"], "rerender"))
+                if moved:  # only flags changed otherwise: the preview file is still right
+                    job["rev"] += 1
+                    job["rerender_queued"] = True
+                    tasks.put((job["id"], "rerender"))
                 save_job(job)
             except Exception:
                 traceback.print_exc()
@@ -451,10 +463,29 @@ def child_like_experimenter(job: dict) -> bool:
     return votes >= FACE_MIN_VOTES
 
 
+CODE = code_version()
+# Analyses made before the fingerprint was kept with the job: the finder last changed on
+# 29 October 2026, so anything analysed before that is from an older finder.
+LEGACY_CUTOFF = 1793244000.0
+
+
+def outdated(job: dict) -> bool:
+    """The video was analysed by an older finder than the one running now."""
+    if job.get("status") != "done":
+        return False
+    return job.get("code", CODE) != CODE
+
+
 def settle(job: dict, queue_render: bool = True) -> bool:
     """Decide who to crop without asking, if the rule allows it; queue the render then."""
     d = timeline.decide(job["participants"], settings["experimenters"])
     job["notice"] = d["notice"]
+    prev = job.pop("prev_child", None)
+    if d["pid"] is None and prev:
+        # analysed again: the person chosen last time, if the name label is still there
+        same = [p for p in job["participants"] if not p.get("anon") and names_match(p["name"], prev)]
+        if len(same) == 1:
+            d = dict(d, pid=same[0]["id"])
     if d["pid"] is None:
         return False
     job["child_pid"] = d["pid"]
@@ -536,6 +567,7 @@ def worker():
                     cache_put(key, jdir)
                 save_faces(jid, res["faces"])
                 job["took"]["analyze"] = round(time.time() - t0, 1)
+                job["code"] = CODE
                 job["participants"] = res["participants"]
                 job["video"] = res["video"]
                 start_proxy(job)
@@ -649,6 +681,7 @@ def public(job: dict, full: bool = False) -> dict:
             "reviewed", "started", "exported", "notice", "cached", "attempt", "rendering", "output_rev", "render_error", "label", "batch")
     out = {k: job.get(k) for k in keys}
     out["n_overrides"] = len(job.get("overrides") or [])
+    out["outdated"] = outdated(job)
     if full or job["status"] == "choose":
         out["participants"] = job.get("participants")
     return out
@@ -1102,6 +1135,8 @@ def retry(jid: str):
     with lock:
         if job["status"] in ("queued", "analyzing", "rendering") or job.get("rendering") or job.get("rerender_queued"):
             raise HTTPException(409, "This video is still being processed; try again in a moment.")
+        if job.get("child_pid") is not None and job.get("child_name"):
+            job["prev_child"] = job["child_name"]
         job["child_pid"] = None
         # manual fixes are kept: they are spans and boxes, not tied to the analysis
         job["notice"] = ""
@@ -1109,6 +1144,23 @@ def retry(jid: str):
         enqueue(job, "analyze")
         save_job(job)
     return public(job)
+
+
+@app.post("/api/reanalyze_outdated")
+async def reanalyze_outdated(request: Request):
+    """Analyse again every finished video whose analysis is from an older finder. Manual
+    fixes are kept; confirmed videos only when asked for."""
+    body = await request.json()
+    n = 0
+    for job in list(jobs.values()):
+        if not outdated(job) or (job.get("reviewed") and not body.get("confirmed")):
+            continue
+        try:
+            retry(job["id"])
+            n += 1
+        except HTTPException:
+            pass  # busy right now; it stays marked
+    return {"queued": n}
 
 
 @app.delete("/api/jobs/{jid}")
@@ -1237,7 +1289,7 @@ def tile_around(src: str, t: float, x: float, y: float):
     frame by both finders (the smallest one when nested), or None."""
     import av
     import cv2
-    from .detect import find_tiles
+    from .detect import find_tiles, iou
     from .tiledet import MODEL_FILE, TileDetector, merge
     global _tile_finder
     if _tile_finder is None and MODEL_FILE.exists():
@@ -1261,7 +1313,18 @@ def tile_around(src: str, t: float, x: float, y: float):
     model = [tl for tl in learned if hit(tl)]
     if model:
         tl = min(model, key=lambda k: (k.x1 - k.x0) * (k.y1 - k.y0))
-        twin = [g for g in geometric if hit(g) and abs(g.w - tl.w) <= 0.12 * tl.w and abs(g.h - tl.h) <= 0.12 * tl.h]
+        # "agrees" means the same rectangle, not merely the same size: a picture with bars at
+        # its sides (a phone held upright) gives a second rectangle of tile size that starts
+        # at the picture's edge and runs past the window
+        box = lambda k: (k.x0, k.y0, k.x1, k.y1)
+        twin = [g for g in geometric if hit(g) and iou(box(g), box(tl)) >= 0.8]
+        H = gray.shape[0]
+        mx, my = 0.05 * tl.w, 0.05 * tl.h  # a pixel or two over the edge is rounding
+        if not twin and (tl.x0 < -mx or tl.y0 < -my or tl.x1 > W + mx or tl.y1 > H + my):
+            # the model's box runs off the picture, which no window does: a rectangle of
+            # its size that lies inside the picture is the window
+            twin = [g for g in geometric if hit(g) and abs(g.w - tl.w) <= 0.12 * tl.w and abs(g.h - tl.h) <= 0.12 * tl.h
+                    and g.x0 >= 0 and g.y0 >= 0 and g.x1 <= W and g.y1 <= H]
         if twin:
             tl = max(twin, key=lambda g: g.score)
         return [int(tl.x0), int(tl.y0), int(tl.x1), int(tl.y1)]

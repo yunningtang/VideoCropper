@@ -327,6 +327,12 @@ kbd { font: inherit; font-size: 10.5px; border: 1px solid var(--line2); border-r
     <option value="540">960 × 540</option><option value="720">1280 × 720</option>
   </select>
   <p class="tip">Every segment is scaled to this size (16:9). A small Zoom tile is only about 340 pixels wide in the recording, so a larger size does not add detail.</p>
+  <div id="sOldRow" hidden>
+    <label>Older analyses</label>
+    <p class="tip"><span id="sOldN"></span> analysed by an older version of the finder. Analysing them again takes a few minutes per video and runs in the background; manual fixes are kept, and a video may ask who the child is again.</p>
+    <label class="mode"><input type="checkbox" id="sOldAll"> Include videos already confirmed</label>
+    <button id="sOldGo">Re-analyze them</button>
+  </div>
   <div class="actions"><button id="sCancel">Cancel</button><button class="primary" id="sSave">Save</button></div>
 </dialog>
 <dialog id="export" aria-labelledby="eTitle">
@@ -380,7 +386,7 @@ async function busy(btn, fn) {
 const S = { jobs: [], settings: {}, sel: null, shown: "", uploads: [], picking: false, filter: "all", batch: "", q: "", clock: 0 };
 // which spans deserve a look is decided by the server (segment.review): doubtful runs of at least half a second
 const UNSAVED = "You have manual fixes that are not applied yet. They will be lost if you leave. Leave anyway?";
-const segClass = s => s.flags.includes("manual") ? "manual" : s.status === "missing" ? "miss" : s.review ? "warn" : "ok";
+const segClass = s => s.flags.includes("manual") && !s.review ? "manual" : s.status === "missing" ? "miss" : s.review ? "warn" : "ok";
 const isBusy = j => j.status === "analyzing" || j.status === "rendering";
 const GROUPS = {
   all: ["All", () => true],
@@ -440,7 +446,7 @@ function renderList() {
   const rows = shown.map(j => {
     const [label, cls] = chip(j);
     let meta = "";
-    if (j.status === "done" && j.summary) meta = `${j.child_name || "manual area"} · ${j.summary.visible_pct}%${j.summary.review_n ? ` · ${j.summary.review_n} to check` : ""}${j.n_overrides ? ` · ${j.n_overrides} fix${j.n_overrides > 1 ? "es" : ""}` : ""}`;
+    if (j.status === "done" && j.summary) meta = `${j.child_name || "manual area"} · ${j.summary.visible_pct}%${j.summary.review_n ? ` · ${j.summary.review_n} to check` : ""}${j.n_overrides ? ` · ${j.n_overrides} fix${j.n_overrides > 1 ? "es" : ""}` : ""}${j.outdated ? " · older analysis" : ""}`;
     else if (isBusy(j)) meta = `${(j.progress * 100).toFixed(0)}% · ${eta(j)}`;
     else if (j.status === "choose") meta = "Waiting for you to pick the child";
     else if (j.status === "error") meta = j.error;
@@ -643,6 +649,7 @@ async function showReview(j) {
     ${head(j, `<label class="labelbox" title="Participant id used to name the exported files">Export as <input type="text" id="labelIn" value="${esc(j.label || "")}" placeholder="${esc(j.name.replace(/\.[^.]+$/, ""))}" maxlength="40"></label>
       <button class="ghost" data-act="pick">Change person</button><button class="ghost" data-act="clone" title="Crop a second participant out of this same recording">Another person…</button><button id="mark"></button><button id="exportOne">Export…</button>`)}
     ${d.notice_text ? `<p class="notice" role="status">${esc(d.notice_text)} If it is not, click Change person.</p>` : ""}
+    ${d.outdated ? `<p class="notice" role="status">This video was analysed by an older version of the finder, which made more mistakes. Re-analyze gives the current result; your fixes are kept. <button data-act="retry">Re-analyze</button></p>` : ""}
     <video id="vthumb" muted preload="auto" hidden aria-hidden="true"></video>
     <div class="ed-left">
       <div class="ed-viewers">
@@ -1616,8 +1623,15 @@ $("#path").addEventListener("keydown", e => { if (e.key === "Enter") $("#addPath
 $("#openSettings").onclick = () => {
   $("#sExp").value = (S.settings.experimenters || []).join(", ");
   $("#sH").value = String(S.settings.out_height || 360);
+  const old = S.jobs.filter(j => j.outdated);
+  $("#sOldRow").hidden = !old.length;
+  $("#sOldN").textContent = `${plural(old.length, "video")} (${old.filter(j => j.reviewed).length} confirmed) ${old.length === 1 ? "was" : "were"}`;
   $("#settings").showModal();
 };
+$("#sOldGo").onclick = () => busy($("#sOldGo"), async () => {
+  const r = await api("/api/reanalyze_outdated", {json: {confirmed: $("#sOldAll").checked}});
+  $("#settings").close(); toast(`${plural(r.queued, "video")} queued for a new analysis.`); await poll();
+});
 $("#sCancel").onclick = () => $("#settings").close();
 $("#sSave").onclick = () => busy($("#sSave"), async () => {
   await api("/api/settings", {json: {experimenters: $("#sExp").value.split(/[,\uFF0C]/), out_height: +$("#sH").value}});

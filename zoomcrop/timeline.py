@@ -6,6 +6,7 @@ about can be reviewed instead of rewatching the whole video.
 """
 from __future__ import annotations
 
+import bisect
 import csv
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 8        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 9        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
 
@@ -45,11 +46,13 @@ FLAG_TEXT = {
     "camera_off": "Camera may be off",
     "steadied": "Jumped elsewhere for a moment and came straight back; the surrounding box is kept",
     "manual": "Set by hand",
+    "offwindow": "Set by hand, but the box does not line up with the window found here",
     "moving": "Window on the move; the crop follows it frame by frame",
     "checked": "Looked at and accepted",
 }
 REVIEW_FLAGS = ("held", "unsure", "look", "camera_off")  # "filled" (a sub-second gap bridged with the box before it) is noted, not reviewed
 MIN_REVIEW = 0.5  # s: doubtful spans shorter than this, in a row, are not worth a look
+OFF_OK, OFF_NEAR = 0.8, 0.3  # overlap of a hand-set box with a window of its size: on it / askew on it
 SPLIT_FLAGS = {"held", "unsure", "inferred", "look", "camera_off"}  # a segment holds one of these states, not a mix
 
 NOTICE_TEXT = {
@@ -319,19 +322,39 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
                     "status": "ok" if s["box"] is not None else "missing", "flags": flags, "review": False})
         if s.get("to") and s["box"] is not None:  # a hand-set slide
             out[-1]["to"] = s["to"]
+    # A box set by hand that sits askew on a window of its own size is a slip of the hand or
+    # a wrong measurement far more often than a choice: it is flagged. A hand-set box where
+    # no such window was found is the reviewer's judgement and is left alone.
+    times = [smp["t"] for smp in analysis["samples"]]
+    for s in out:
+        if "manual" not in s["flags"] or s["box"] is None or s.get("to"):
+            continue
+        b, w = s["box"], s["box"][2] - s["box"][0]
+        on = off = 0
+        for smp in analysis["samples"][bisect.bisect_left(times, s["start"]):bisect.bisect_left(times, s["end"])]:
+            best = max((iou(b, t["box"]) for t in smp["tiles"] if abs((t["box"][2] - t["box"][0]) - w) <= 0.12 * w), default=0.0)
+            if best >= OFF_OK:
+                on += 1
+            elif best >= OFF_NEAR:
+                off += 1
+        if off >= 2 and off > on:
+            s["flags"] = sorted(set(s["flags"]) | {"offwindow"})
+
+    def doubtful(s):
+        if "manual" in s["flags"]:
+            return "offwindow" in s["flags"]
+        return s["status"] == "missing" or any(f in REVIEW_FLAGS for f in s["flags"])
+
     # What a person should look at: spans without the child, and doubtful spans that add
     # up to at least MIN_REVIEW seconds in a row. A blink of a few frames where the box
     # was held or inferred makes no difference to anyone coding behaviour.
     i = 0
     while i < len(out):
-        doubtful = "manual" not in out[i]["flags"] and (out[i]["status"] == "missing" or any(f in REVIEW_FLAGS for f in out[i]["flags"]))
-        if not doubtful:
+        if not doubtful(out[i]):
             i += 1
             continue
         j = i + 1
-        while j < len(out) and "manual" not in out[j]["flags"] \
-                and (out[j]["status"] == "missing" or any(f in REVIEW_FLAGS for f in out[j]["flags"])) \
-                and out[j]["start"] - out[j - 1]["end"] < 0.3:
+        while j < len(out) and doubtful(out[j]) and out[j]["start"] - out[j - 1]["end"] < 0.3:
             j += 1
         run = out[i:j]
         if any(s["status"] == "missing" for s in run) or sum(s["end"] - s["start"] for s in run) >= MIN_REVIEW:

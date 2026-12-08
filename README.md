@@ -117,6 +117,13 @@ timeline zoom on the left; confirmed and exported counts on the right.
    pieces, "Slide to next box" makes a piece glide to the box of the one after it, and
    "Back to automatic" drops the manual fixes of the selection. To crop a whole video
    by hand: Ctrl+A, set the box once, then split where the layout changes.
+
+   Two things are pointed out on their own. A box set by hand that sits askew on a
+   window of its own size comes up as a span to check ("does not line up with the
+   window found here"): click the child's window there, or press OK if the box is meant
+   that way. A video analysed by an older version of the finder is marked "older
+   analysis"; Re-analyze brings it up to date and keeps your fixes, and Settings can do
+   that for all such videos at once.
 6. Click "Confirm, next video", which moves you on to the next unreviewed video.
 7. Export… at the top right: choose the videos, the folder (Browse… opens the system
    dialog) and the files. One subfolder per batch is optional. Existing files are not
