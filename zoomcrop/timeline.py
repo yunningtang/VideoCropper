@@ -317,6 +317,8 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
         flags = sorted(s["flags"])
         out.append({"start": round(s["start"], 4), "end": round(s["end"], 4), "box": s["box"], "cut": s.get("cut"),
                     "status": "ok" if s["box"] is not None else "missing", "flags": flags, "review": False})
+        if s.get("to") and s["box"] is not None:  # a hand-set slide
+            out[-1]["to"] = s["to"]
     # What a person should look at: spans without the child, and doubtful spans that add
     # up to at least MIN_REVIEW seconds in a row. A blink of a few frames where the box
     # was held or inferred makes no difference to anyone coding behaviour.
@@ -396,9 +398,10 @@ def _apply_override(segs, ov):
         return segs
     if ov.get("mode") == "hold":  # reuse the last box before the span
         before = [s for s in segs if s["start"] < a and s["box"] is not None]
-        box = before[-1]["box"] if before else None
+        box = (before[-1].get("to") or before[-1]["box"]) if before else None
     elif box is not None:
         box = _fit_aspect([int(round(v)) for v in box])
+    to = _fit_aspect([int(round(v)) for v in ov["to"]]) if ov.get("to") and box is not None and ov.get("mode") != "hold" else None
     out = []
     for s in segs:
         if s["end"] <= a or s["start"] >= b:
@@ -409,6 +412,8 @@ def _apply_override(segs, ov):
         if s["end"] > b:
             out.append(dict(s, start=b, flags=set(s["flags"])))
     out.append({"start": a, "end": b, "box": box, "flags": {"manual"}})
+    if to:
+        out[-1]["to"] = to
     out.sort(key=lambda s: s["start"])
     return out
 

@@ -217,7 +217,11 @@ kbd { font: inherit; font-size: 10.5px; border: 1px solid var(--line2); border-r
 .track { position: relative; border-bottom: 1px solid var(--line); }
 .track.strip { height: 44px; background-size: 100% 100%; background-repeat: no-repeat; background-color: #101010; cursor: col-resize; }
 .track.crop { height: 26px; background: #161616; cursor: pointer; }
-.track.crop .seg { position: absolute; bottom: 0; min-width: 2px; height: 100%; }
+.track.crop .pc { position: absolute; top: 0; bottom: 0; min-width: 2px; }
+.track.crop .pc::after { content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none; box-shadow: inset -1px 0 0 #000; }
+.track.crop .pc:hover::after { background: rgba(255,255,255,.10); }
+.track.crop .pc.sel::after { background: rgba(255,255,255,.30); box-shadow: inset 0 0 0 2px #fff; }
+.track.crop .seg { position: absolute; bottom: 0; min-width: 2px; height: 100%; pointer-events: none; }
 .track.crop .seg.ok { height: 60%; background: var(--ok-fill); }
 .track.crop .seg.warn { background: var(--warn-fill); }
 .track.crop .seg.miss { background: repeating-linear-gradient(45deg, var(--bad-fill) 0 4px, var(--bad-fill2) 4px 8px); }
@@ -620,6 +624,7 @@ $("#main").addEventListener("click", e => {
 
 /* ---------- review ---------- */
 let R = null;  // state of the open review view
+let boxClip = null;  // a copied crop box (kept from one video to the next)
 let lastPos = {id: null, t: 0};  // where the playhead was when a review screen was last left
 function stopReview() { if (R) { lastPos = {id: R.jobId, t: R.cur()}; cancelAnimationFrame(R.raf); document.removeEventListener("keydown", R.onKey); clearTimeout(R.saveTimer); if (R.dirty && R.saveNow) R.saveNow().catch(() => {}); R = null; } }
 
@@ -641,7 +646,7 @@ async function showReview(j) {
     <video id="vthumb" muted preload="auto" hidden aria-hidden="true"></video>
     <div class="ed-left">
       <div class="ed-viewers">
-        <div class="viewer"><div class="vlabel"><span>Original</span><span class="vhint">pause, then click the child's window to crop it · drag the red box or a corner</span></div>
+        <div class="viewer"><div class="vlabel"><span>Original</span><span class="vhint">pause, then click the child's window to crop it · drag the red box or a corner (edges snap to windows)</span></div>
           <div class="stage" id="stage" style="aspect-ratio:${V.width}/${V.height}">
             <video id="vsrc" playsinline preload="auto" aria-label="Original recording"></video>
             <canvas id="tilelayer"></canvas>
@@ -671,7 +676,7 @@ async function showReview(j) {
           <div id="tlinner">
             <div class="ruler" id="ruler"></div>
             <div class="track strip" id="strip" title="Drag to mark a span; drag its edges to adjust" style="background-image:url(/api/jobs/${j.id}/strip)"><div id="range2"><i class="rh l"></i><i class="rh r"></i></div></div>
-            <div class="track crop" id="tl" title="Click or drag to move the playhead"><div id="segs"></div></div>
+            <div class="track crop" id="tl" title="Click a piece to select it (Shift+click a range, Ctrl+click to add). Drag the line between two pieces to move the cut."><div id="segs"></div></div>
             <div class="track fixes" id="fixtrack"></div>
             <div class="track review" id="revtrack" title="Spans to check"></div>
             <div id="range"></div><div id="head"><i></i></div>
@@ -691,6 +696,17 @@ async function showReview(j) {
       <section class="pane"><h3>Spans to check <span class="muted" id="checkN"></span></h3>
         <p class="desc">Pause there, then click the right tile on the original or drag the red box; the fix covers the marked span and saves itself. OK means the crop is right.</p>
         <div id="revlist"></div></section>
+      <section class="pane" id="piececard"><h3>Pieces <span class="muted" id="selN"></span></h3>
+        <p class="desc" id="selInfo"></p>
+        <div class="quick">
+          <button id="pSplit" title="Cut the piece under the playhead in two (S)">Split at playhead</button>
+          <button id="pMerge" title="Join the selected pieces into one, with the box of the longest (M)">Merge</button>
+          <button id="pAll" title="Select every piece: the next box you set covers the whole video (Ctrl+A)">Select all</button>
+          <button id="pNone" class="ghost" title="Clear the selection (Esc)">Deselect</button>
+          <button id="pCopy" title="Copy the box at the playhead (Ctrl+C)">Copy box</button>
+          <button id="pPaste" title="Put the copied box on the selected pieces (Ctrl+V)">Paste box</button>
+          <button id="pSlide" title="Glide from this piece's box to the next piece's box over the length of the piece">Slide to next box</button>
+          <button id="pAuto" class="ghost" title="Drop the manual fixes in the selected pieces">Back to automatic</button></div></section>
       <section class="pane" id="fixcard"><h3>Fixes</h3>
         <div class="quick">
           <button id="qHold" title="Keep the box from just before the span">Keep previous box</button>
@@ -709,7 +725,7 @@ async function showReview(j) {
             <button id="fAdd">Use this box for the span</button></div>
           <p class="ferr" id="fErr" role="alert"></p></details>
         <ul class="ovs" id="ovs"></ul></section>
-      <p class="keys"><kbd>Space</kbd> play <kbd>←</kbd><kbd>→</kbd> 1 s <kbd>,</kbd><kbd>.</kbd> frame <kbd>P</kbd><kbd>N</kbd> spans <kbd>I</kbd><kbd>O</kbd> mark span <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo <kbd>+</kbd><kbd>-</kbd> zoom</p>
+      <p class="keys"><kbd>Space</kbd> play <kbd>←</kbd><kbd>→</kbd> 1 s <kbd>,</kbd><kbd>.</kbd> frame <kbd>P</kbd><kbd>N</kbd> spans <kbd>I</kbd><kbd>O</kbd> mark span <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo <kbd>+</kbd><kbd>-</kbd> zoom <kbd>S</kbd> split <kbd>M</kbd> merge <kbd>Ctrl</kbd>+<kbd>A</kbd> all pieces <kbd>Alt</kbd>+<kbd>arrows</kbd> nudge box <kbd>Ctrl</kbd>+<kbd>C</kbd><kbd>V</kbd> copy, paste box</p>
     </aside></div>`;
 
   const vsrc = $("#vsrc"), vout = $("#vout"), ctx = vout.getContext("2d"), box = $("#box"), tl = $("#tl"), stripEl = $("#strip");
@@ -718,7 +734,9 @@ async function showReview(j) {
   splitter($("#split2"), "--w-right", () => $(".ed-side"), 240, 560, true);
   stopReview();  // never two live screens
   R = { jobId: j.id, d, alive: true, reviews: [], overrides: d.overrides.map(o => ({...o})), hist: [], redo: [], dirty: false, drawing: false, raf: 0, n: 0,
-        tiles: null, hover: null, hit: null, saveTimer: 0, saving: false, zoom: 1, cur: () => vsrc.currentTime || 0 };
+        tiles: null, hover: null, hit: null, saveTimer: 0, saving: false, zoom: 1, cur: () => vsrc.currentTime || 0,
+        sel: R && R.jobId === j.id ? R.sel : [], anchor: null, pc: [], cuts: [] };
+  try { R.cuts = (JSON.parse(sessionStorage.getItem("zc_cuts_" + j.id)) || []).filter(c => c > 0 && c < total); } catch (e) { R.cuts = []; }
   const cur = R.cur;
   const segAt = t => { const sg = R.d.segments; let lo = 0, hi = sg.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (sg[m].start <= t + 1e-4) lo = m; else hi = m - 1; } return sg[lo]; };
   // the box at time t with the fixes not yet saved laid over the timeline
@@ -738,7 +756,7 @@ async function showReview(j) {
     for (let k = 0; k < upto; k++) {
       const o = R.overrides[k];
       if (!o.fresh || o.mode === "ok" || t < o.start || t >= o.end) continue;  // saved fixes are already in the segments; "ok" changes no box
-      out = {manual: true, flags: ["manual"], box: o.mode === "hold" ? effAt(o.start - 0.001, k).box : (o.box || null)};
+      out = {manual: true, flags: ["manual"], box: o.mode === "hold" ? effAt(o.start - 0.001, k).box : boxIn(o, t)};
     }
     return out;
   }
@@ -798,12 +816,67 @@ async function showReview(j) {
   new ResizeObserver(drawRuler).observe(tlwrap);
   drawRuler();
 
-  function renderMarks() {
-    const segs = R.d.segments, merged = [], reviews = [];
-    for (const s of segs) {
-      const c = segClass(s), last = merged[merged.length - 1];
-      if (last && last.c === c && Math.abs(last.end - s.start) < 1e-3) last.end = s.end; else merged.push({c, start: s.start, end: s.end});
+  // ----- pieces: the stretches of the timeline that share one crop box -----
+  // Worked out here from the saved timeline, the fixes not yet saved and the cuts made with
+  // Split. A piece is what gets selected, moved, trimmed and merged, as a clip in a video editor.
+  const sameBox = (p, q) => p === q || (!!p && !!q && p.every((v, i) => v === q[i]));
+  const isCut = t => R.cuts.some(c => Math.abs(c - t) < 1e-3);
+  const saveCuts = () => { try { sessionStorage.setItem("zc_cuts_" + j.id, JSON.stringify(R.cuts)); } catch (e) {} };
+  function pieces() {
+    const ts = [];
+    for (const s of R.d.segments) ts.push(s.start, s.end);
+    for (const o of R.overrides) if (o.fresh && o.mode !== "ok") ts.push(o.start, o.end);
+    for (const c of R.cuts) ts.push(c);
+    ts.sort((a, b) => a - b);
+    const ed = [];
+    for (const t of ts) if (t >= 0 && t <= total + 1e-6 && (!ed.length || t - ed[ed.length - 1] > 1e-3)) ed.push(t);
+    const out = [];
+    for (let i = 0; i + 1 < ed.length; i++) {
+      const a = ed[i], b = ed[i + 1], m = (a + b) / 2, s = segAt(m);
+      let ov = null;
+      for (const o of R.overrides) if (o.fresh && o.mode !== "ok" && m >= o.start && m < o.end) ov = o;
+      const moving = ov ? !!(ov.to && ov.box) : !!(s && s.box && (s.to || s.path));
+      const box = moving ? null : ov ? (ov.mode === "hold" ? effAt(m).box : ov.box || null) : s ? s.box : null;
+      const c = ov ? "manual" : s ? segClass(s) : "miss", src = ov || "auto";
+      const last = out[out.length - 1];
+      const joins = last && !isCut(a) && (moving ? last.moving && last.src === src : !last.moving && sameBox(last.box, box));
+      if (joins) {
+        last.end = b;
+        const q = last.parts[last.parts.length - 1];
+        if (q.c === c) q.end = b; else last.parts.push({start: a, end: b, c});
+      } else out.push({start: a, end: b, box, moving, src, parts: [{start: a, end: b, c}]});
     }
+    return out;
+  }
+  const isSel = p => { const m = (p.start + p.end) / 2; return R.sel.some(s => m >= s.start && m < s.end); };
+  const selPieces = () => R.pc.filter(isSel);
+  const pieceAt = t => R.pc.find(p => t >= p.start - 1e-4 && t < p.end) || R.pc[R.pc.length - 1] || null;
+  const spanOf = p => ({start: p.start, end: p.end});
+  // the selection takes the fixes while the playhead stands on one of its pieces
+  const usingSel = () => { const t = cur(); return selPieces().some(p => t >= p.start - 0.05 && t <= p.end + 0.05); };
+  const startBox = p => p.moving ? effAt(p.start + 0.001).box : p.box;
+  function renderPieces() {
+    const P = R.pc = pieces();
+    $("#segs").innerHTML = P.map((p, i) => `<div class="pc" data-pi="${i}" style="left:${p.start / total * 100}%;width:${(p.end - p.start) / total * 100}%">${
+      p.parts.map(q => `<i class="seg ${q.c}" style="left:${(q.start - p.start) / (p.end - p.start) * 100}%;width:${(q.end - q.start) / (p.end - p.start) * 100}%"></i>`).join("")}</div>`).join("");
+    drawSel();
+  }
+  function drawSel() {
+    const P = R.pc, sp = selPieces(), n = sp.length;
+    document.querySelectorAll("#segs .pc").forEach((el, i) => el.classList.toggle("sel", !!P[i] && isSel(P[i])));
+    $("#selN").textContent = n ? `(${n} of ${P.length} selected)` : `(${P.length})`;
+    const secs = sp.reduce((a, p) => a + p.end - p.start, 0);
+    $("#selInfo").textContent = n
+      ? `${fmt(sp[0].start)} – ${fmt(sp[n - 1].end)}${n > 1 ? `, ${secs.toFixed(1)} s in ${n} pieces` : ` · ${secs.toFixed(1)} s`}. With the playhead on a selected piece, drag the red box, click a window or use the buttons: every selected piece follows.`
+      : "Click a piece on the tracking row to select it; Shift+click takes a range, Ctrl+click adds one. Drag the line between two pieces to move the cut.";
+    $("#pMerge").disabled = n < 2; $("#pNone").disabled = !n; $("#pPaste").disabled = !boxClip;
+    const first = sp.find(p => p.box);
+    if (first && document.activeElement !== bx && document.activeElement !== by && document.activeElement !== bw) { bx.value = first.box[0]; by.value = first.box[1]; bw.value = first.box[2] - first.box[0]; }
+  }
+  const setSel = spans => { R.sel = spans; drawSel(); };
+
+  function renderMarks() {
+    const segs = R.d.segments, reviews = [];
     for (const s of segs) {
       const c = segClass(s); if (c !== "warn" && c !== "miss") continue;
       const why = s.flags.map(f => R.d.flag_text[f] || f), last = reviews[reviews.length - 1];
@@ -812,7 +885,7 @@ async function showReview(j) {
     }
     R.reviews = reviews;
     const secs = reviews.reduce((a, r) => a + r.end - r.start, 0), sm = R.d.summary || {};
-    $("#segs").innerHTML = merged.map(m => `<div class="seg ${m.c}" style="left:${m.start / total * 100}%;width:${(m.end - m.start) / total * 100}%"></div>`).join("");
+    renderPieces();
     $("#fVis").textContent = `${sm.visible_pct}%`; $("#fVis").className = sm.visible_pct < 99 ? "attn" : "";
     $("#fCheck").textContent = reviews.length ? `${reviews.length} · ${secs.toFixed(1)} s` : "none"; $("#fCheck").className = reviews.length ? "attn" : "";
     $("#checkN").textContent = reviews.length ? `(${reviews.length})` : "";
@@ -907,7 +980,7 @@ async function showReview(j) {
     const ok = e.target.closest("[data-ok]"), thumb = e.target.closest("canvas.thumb"), fix = e.target.closest("[data-fix]");
     if (ok) { const r = R.reviews[+ok.dataset.ok]; if (!R.overrides.some(x => x.mode === "ok" && Math.abs(x.start - r.start) < 1e-3 && Math.abs(x.end - r.end) < 1e-3)) mutate(() => R.overrides.push({start: r.start, end: r.end, mode: "ok", fresh: true})); toast(`${fmt(r.start)} – ${fmt(r.end)} accepted. Ctrl+Z undoes it.`); return; }
     if (thumb) { vsrc.pause(); seek(+thumb.dataset.t); return; }
-    if (fix) { const r = R.reviews[+fix.dataset.fix]; vsrc.pause(); seek(r.start + 0.05); setRange(r.start, r.end); toast("Span marked. Click the right tile on the original, or drag the red box."); }
+    if (fix) { const r = R.reviews[+fix.dataset.fix]; vsrc.pause(); seek(r.start + 0.05); setSel([]); setRange(r.start, r.end); toast("Span marked. Click the right tile on the original, or drag the red box."); }
   });
   renderMarks();
 
@@ -1003,11 +1076,22 @@ async function showReview(j) {
     }
     R.overrides = keep;
   }
+  // every stretch a fix lands on: the selected pieces (neighbours joined), else the one span above
+  function targets() {
+    if (!usingSel()) return [targetSpan()];
+    const out = [];
+    for (const p of selPieces()) { const q = out[out.length - 1]; if (q && Math.abs(q[1] - p.start) < 1e-3 && !isCut(p.start)) q[1] = p.end; else out.push([p.start, p.end]); }
+    return out;
+  }
+  const spanText = sp => sp.length > 1 ? `${sp.length} selected stretches` : `${fmt(sp[0][0])} – ${fmt(sp[0][1])}`;
   function setFix(what, span) {
-    const [a, b] = span || targetSpan();
-    const o = Object.assign({start: a, end: b}, what === null ? {box: null} : what.mode ? {mode: "hold"} : {box: what});
-    mutate(() => { supersede(a, b); R.overrides.push({...o, fresh: true}); });
-    setRange(a, b);
+    const bySel = !span && usingSel(), spans = span ? [span] : targets();
+    mutate(() => { for (const [a, b] of spans) {
+      supersede(a, b);
+      R.overrides.push(Object.assign({start: a, end: b, fresh: true}, what === null ? {box: null} : what.mode ? {mode: "hold"} : {box: what.slice()}));
+    } });
+    if (!bySel) setRange(spans[0][0], spans[0][1]);
+    return spans;
   }
   // Follow a window forward through the analysed samples from t: the tile that stays at the
   // same place (or glides with it) continues it; it ends where no sample shows it any more.
@@ -1069,8 +1153,8 @@ async function showReview(j) {
     if (tlayer.width !== W || tlayer.height !== H) { tlayer.width = W; tlayer.height = H; }
     tctx.clearRect(0, 0, W, H);
     R.hit = null;
-    if (R.drawing || R.boxDrag || !R.hover) return;
-    const kx = W / V.width, ky = H / V.height, [hx, hy] = R.hover;
+    if (R.drawing || (!R.hover && !R.boxDrag)) return;
+    const kx = W / V.width, ky = H / V.height, [hx, hy] = R.boxDrag ? [-1, -1] : R.hover;
     let hit = null;
     for (const tb of tilesAt(t)) {
       const [x0, y0, x1, y1] = tb;
@@ -1099,8 +1183,8 @@ async function showReview(j) {
       const b = res.box || hit, how = res.box ? "Window measured here" : "Detected tile taken";
       if (!b) { toast("No window edges found here. Click inside the child's picture, or drag the red box."); return; }
       const marked = fa.value !== "" && fb.value !== "" && +fb.value > +fa.value && t >= +fa.value - 0.05 && t <= +fb.value + 0.05;
-      const runs = marked ? null : follow(t, b);
-      if (!runs || !runs.length) { setFix(b); toast(`${how}: ${fmt(targetSpan()[0])} – ${fmt(targetSpan()[1])}. Ctrl+Z undoes it.`); return; }
+      const runs = marked || usingSel() ? null : follow(t, b);
+      if (!runs || !runs.length) { const sp = setFix(b); toast(`${how}: ${spanText(sp)}. Ctrl+Z undoes it.`); return; }
       const a0 = runs[0].start, b1 = runs[runs.length - 1].end;
       mutate(() => { supersede(a0, b1); for (const r of runs) R.overrides.push({start: r.start, end: r.end, box: r.box, fresh: true}); });
       R.followed = {start: a0, end: b1};
@@ -1112,8 +1196,8 @@ async function showReview(j) {
     if (!vsrc.paused || !box.classList.contains("editable")) {
       if (!R.hit) { toggle(); return; }
       vsrc.pause();
-      setFix(R.hit.slice(0, 4));
-      toast(`Fixed ${fmt(targetSpan()[0])} – ${fmt(targetSpan()[1])} with that tile. Ctrl+Z undoes it.`);
+      const sp = setFix(R.hit.slice(0, 4));
+      toast(`Fixed ${spanText(sp)} with that tile. Ctrl+Z undoes it.`);
       return;
     }
     const r = tlayer.getBoundingClientRect();
@@ -1141,14 +1225,35 @@ async function showReview(j) {
       const x0 = g.handle.includes("w") ? ax - w : ax, y0 = g.handle.includes("n") ? ay - hh : ay;
       b = [x0, y0, x0 + w, y0 + hh];
     }
-    g.box = b.map(Math.round);
+    g.box = (e.altKey ? b : snapBox(b, g.handle)).map(Math.round);
     placeBox(g.box, true);
   });
+  // While dragged, the box's edges catch on the windows found in this frame and on the edge of
+  // the picture (within 8 screen pixels). Alt turns it off.
+  function snapBox(b, handle) {
+    const th = 8 * V.width / stageEl.getBoundingClientRect().width;
+    const xs = [0, V.width], ys = [0, V.height];
+    for (const tb of tilesAt(cur())) { xs.push(tb[0], tb[2]); ys.push(tb[1], tb[3]); }
+    const near = (v, list) => { let best = null; for (const x of list) if (Math.abs(x - v) <= th && (best === null || Math.abs(x - v) < Math.abs(best - v))) best = x; return best; };
+    const [x0, y0, x1, y1] = b;
+    if (!handle) {
+      const shift = (lo, hi, list) => { const p = near(lo, list), q = near(hi, list); return p !== null && (q === null || Math.abs(p - lo) <= Math.abs(q - hi)) ? p - lo : q !== null ? q - hi : 0; };
+      const dx = shift(x0, x1, xs), dy = shift(y0, y1, ys);
+      return [x0 + dx, y0 + dy, x1 + dx, y1 + dy];
+    }
+    // resizing: the moving side edge snaps, the height follows 16:9 from the corner that stays
+    const west = handle.includes("w"), north = handle.includes("n"), s = near(west ? x0 : x1, xs);
+    if (s === null) return b;
+    const ax = west ? x1 : x0, ay = north ? y1 : y0, w = Math.abs(s - ax), h = w * 9 / 16;
+    if (w < 60) return b;
+    const nx = west ? ax - w : ax, ny = north ? ay - h : ay;
+    return [nx, ny, nx + w, ny + h];
+  }
   const endBoxDrag = e => {
     const g = R.boxDrag; if (!g) return;
     R.boxDrag = null;
     const wasGhost = !effAt(cur()).box;
-    if (wasGhost || g.box.some((v, i) => Math.abs(v - g.orig[i]) >= 1)) { setFix(g.box); toast(`${wasGhost ? "Box set" : "Box moved"} for ${fmt(targetSpan()[0])} – ${fmt(targetSpan()[1])}. Ctrl+Z undoes it.`); }
+    if (wasGhost || g.box.some((v, i) => Math.abs(v - g.orig[i]) >= 1)) { const sp = setFix(g.box); toast(`${wasGhost ? "Box set" : "Box moved"} for ${spanText(sp)}. Ctrl+Z undoes it.`); }
     else if (!g.handle && e.type === "pointerup") { const [px, py] = toVideo(e); takeWindowAt(px, py); }  // a plain click: crop the window here
   };
   box.addEventListener("pointerup", endBoxDrag);
@@ -1169,13 +1274,136 @@ async function showReview(j) {
   const barTime = e => { const r = tlinner.getBoundingClientRect(); return Math.max(0, Math.min(total, (e.clientX - r.left) / r.width * total)); };
   // ruler and crop track: scrub (one seek per animation frame)
   let scrubT = null;
-  const scrubStart = e => { tl.setPointerCapture(e.pointerId); seek(barTime(e)); };
-  const scrubMove = e => { if (!tl.hasPointerCapture(e.pointerId)) return; const first = scrubT === null; scrubT = barTime(e); if (first) requestAnimationFrame(() => { seek(scrubT); scrubT = null; }); };
-  tl.addEventListener("pointerdown", scrubStart); tl.addEventListener("pointermove", scrubMove);
+  // On the crop track: a click selects the piece (and moves the playhead), a drag scrubs, and
+  // dragging the line between two pieces moves that cut.
+  let tlDown = null, edgeDrag = null;
+  const edgeNear = e => {
+    const P = R.pc, r = tlinner.getBoundingClientRect(), x = e.clientX - r.left;
+    let best = -1, bd = 6;
+    for (let i = 1; i < P.length; i++) { const d = Math.abs(P[i].start / total * r.width - x); if (d < bd) { bd = d; best = i; } }
+    return best > 0 && P[best].end - P[best - 1].start >= 2 * stepF + 1e-4 ? best : -1;
+  };
+  tl.addEventListener("pointerdown", e => {
+    const i = edgeNear(e);
+    tl.setPointerCapture(e.pointerId);
+    if (i > 0) {
+      e.preventDefault(); vsrc.pause();
+      const P = R.pc;
+      edgeDrag = {i, t0: P[i].start, t: P[i].start, lo: P[i - 1].start + stepF, hi: P[i].end - stepF};
+      return;
+    }
+    tlDown = {x: e.clientX, moved: false}; seek(barTime(e));
+  });
+  tl.addEventListener("pointermove", e => {
+    if (edgeDrag) {
+      const g = edgeDrag, P = R.pc, L = P[g.i - 1], N = P[g.i], els = document.querySelectorAll("#segs .pc");
+      g.t = Math.max(g.lo, Math.min(g.hi, toFrame(barTime(e))));
+      if (els[g.i - 1] && els[g.i]) {
+        els[g.i - 1].style.width = `${(g.t - L.start) / total * 100}%`;
+        els[g.i].style.left = `${g.t / total * 100}%`; els[g.i].style.width = `${(N.end - g.t) / total * 100}%`;
+      }
+      seek(g.t); return;
+    }
+    if (!tl.hasPointerCapture(e.pointerId)) { tl.style.cursor = edgeNear(e) > 0 ? "col-resize" : ""; return; }
+    if (tlDown && Math.abs(e.clientX - tlDown.x) > 3) tlDown.moved = true;
+    const first = scrubT === null; scrubT = barTime(e); if (first) requestAnimationFrame(() => { seek(scrubT); scrubT = null; });
+  });
+  const tlUp = e => {
+    if (edgeDrag) { const g = edgeDrag; edgeDrag = null; if (e.type === "pointerup" && Math.abs(g.t - g.t0) > 1e-4) moveEdge(g); else renderPieces(); return; }
+    const d = tlDown; tlDown = null;
+    if (d && !d.moved && e.type === "pointerup") clickPiece(e);
+  };
+  tl.addEventListener("pointerup", tlUp); tl.addEventListener("pointercancel", tlUp);
+  function clickPiece(e) {
+    const t = barTime(e), P = R.pc, i = P.findIndex(p => t >= p.start && t < p.end);
+    if (i < 0) return;
+    if (e.shiftKey && R.anchor !== null) {
+      const k = P.findIndex(p => R.anchor >= p.start && R.anchor < p.end), lo = k < 0 ? i : Math.min(i, k), hi = k < 0 ? i : Math.max(i, k);
+      R.sel = P.slice(lo, hi + 1).map(spanOf);
+    } else if (e.ctrlKey || e.metaKey) {
+      R.sel = isSel(P[i]) ? selPieces().filter(p => p !== P[i]).map(spanOf) : [...selPieces(), P[i]].sort((p, q) => p.start - q.start).map(spanOf);
+      R.anchor = t;
+    } else { R.sel = [spanOf(P[i])]; R.anchor = t; }
+    clearRange(); drawSel();
+  }
+  // The line between two pieces was dragged from t0 to t: the piece that grew keeps its box
+  // over the stretch it gained. Two pieces with the same box only had a cut between them.
+  function moveEdge(g) {
+    const P = R.pc, L = P[g.i - 1], N = P[g.i], a = Math.min(g.t0, g.t), b = Math.max(g.t0, g.t);
+    const cutOnly = !L.moving && !N.moving && sameBox(L.box, N.box);
+    const bxv = g.t > g.t0 ? effAt(g.t0 - 0.001).box : effAt(g.t0 + 0.001).box;
+    const wasSel = R.sel.length ? [isSel(L), isSel(N)] : null;
+    mutate(() => {
+      R.cuts = R.cuts.filter(c => Math.abs(c - g.t0) > 1e-3);
+      if (cutOnly) { R.cuts.push(g.t); R.cuts.sort((p, q) => p - q); }
+      else { supersede(a, b); R.overrides.push({start: a, end: b, box: bxv || null, fresh: true}); }
+    });
+    if (wasSel) setSel([wasSel[0] ? {start: L.start, end: g.t} : null, wasSel[1] ? {start: g.t, end: N.end} : null, ...R.sel.filter(s => s.end <= L.start + 1e-3 || s.start >= N.end - 1e-3)].filter(Boolean));
+    toast(`Cut moved to ${fmt(g.t)} (frame ${frameNo(g.t)}). Ctrl+Z undoes it.`);
+  }
+  function splitHere() {
+    const t = toFrame(cur()), p = pieceAt(t);
+    if (!p || t - p.start < stepF - 1e-4 || p.end - t < stepF - 1e-4 || isCut(t)) { toast("Move the playhead inside a piece to split it there."); return; }
+    mutate(() => { R.cuts.push(t); R.cuts.sort((x, y) => x - y); });
+    toast(`Split at ${fmt(t)}. Select either side and set its box.`);
+  }
+  function mergeSel() {
+    const runs = [];
+    for (const p of selPieces()) { const r = runs[runs.length - 1]; if (r && Math.abs(r[r.length - 1].end - p.start) < 1e-3) r.push(p); else runs.push([p]); }
+    const todo = runs.filter(r => r.length > 1);
+    if (!todo.length) { toast("Select two or more pieces next to each other to merge them (Shift+click the last one)."); return; }
+    mutate(() => { for (const r of todo) {
+      const a = r[0].start, b = r[r.length - 1].end;
+      R.cuts = R.cuts.filter(c => c <= a + 1e-3 || c >= b - 1e-3);
+      if (r.every(p => !p.moving && sameBox(p.box, r[0].box))) continue;  // only cuts held them apart
+      const keep = r.slice().sort((p, q) => (q.end - q.start) - (p.end - p.start))[0];
+      supersede(a, b); R.overrides.push({start: a, end: b, box: startBox(keep) || null, fresh: true});
+    } });
+    toast(`Merged into ${todo.length > 1 ? `${todo.length} pieces` : "one piece"}, with the box of the longest. Ctrl+Z undoes it.`);
+  }
+  function backToAuto() {
+    const spans = targets(), n = R.overrides.length, before = JSON.stringify(R.overrides);
+    mutate(() => spans.forEach(([a, b]) => supersede(a, b)));
+    toast(JSON.stringify(R.overrides) === before ? "No manual fix there." : `Manual fixes dropped for ${spanText(spans)}. Ctrl+Z undoes it.`);
+  }
+  // nudge the box of the selected pieces (or the piece under the playhead); a burst of key
+  // presses is one step for undo
+  let nudgeAt = 0;
+  function nudge(dx, dy) {
+    const list = (usingSel() ? selPieces() : [pieceAt(cur())]).filter(p => p && p.box && !p.moving);
+    if (!list.length) { toast("Nothing to nudge here: this piece has no fixed box."); return; }
+    const before = ovJson(), now = performance.now();
+    if (now - nudgeAt > 1000) { R.hist.push(snap()); R.redo = []; }
+    nudgeAt = now;
+    for (const p of list) { supersede(p.start, p.end); R.overrides.push({start: p.start, end: p.end, box: [p.box[0] + dx, p.box[1] + dy, p.box[2] + dx, p.box[3] + dy], fresh: true}); }
+    touch(before);
+  }
+  function copyBox() {
+    const b = effAt(cur()).box;
+    if (!b) { toast("No box here to copy."); return; }
+    boxClip = b.slice(); drawSel();
+    toast(`Box copied (${b[2] - b[0]}×${b[3] - b[1]} at ${b[0]},${b[1]}). Select pieces and press Ctrl+V.`);
+  }
+  function pasteBox() {
+    if (!boxClip) { toast("Copy a box first (Ctrl+C)."); return; }
+    vsrc.pause(); const sp = setFix(boxClip.slice());
+    toast(`Box pasted onto ${spanText(sp)}. Ctrl+Z undoes it.`);
+  }
+  // a piece that glides from its own box to the box of the piece after it
+  function slideSel() {
+    const P = R.pc, list = usingSel() ? selPieces() : [pieceAt(cur())].filter(Boolean);
+    const jobs = list.map(p => { const n = P[P.indexOf(p) + 1], from = startBox(p), to = n && startBox(n); return from && to && !sameBox(from, to) ? {p, from, to} : null; }).filter(Boolean);
+    if (!jobs.length) { toast("A slide needs a box in this piece and a different box in the next one. Split a short piece where the window moves, then try again."); return; }
+    mutate(() => jobs.forEach(({p, from, to}) => { supersede(p.start, p.end); R.overrides.push({start: p.start, end: p.end, box: from.slice(), to: to.slice(), fresh: true}); }));
+    toast(`${jobs.length > 1 ? `${jobs.length} pieces slide` : "This piece slides"} to the next box. Ctrl+Z undoes it.`);
+  }
+  const selectAll = () => { R.anchor = 0; clearRange(); setSel([{start: 0, end: total + 1}]); toast("Every piece selected. Pause, then drag the red box or click a window to crop the whole video with it."); };
+  $("#pSplit").onclick = splitHere; $("#pMerge").onclick = mergeSel; $("#pAll").onclick = selectAll; $("#pNone").onclick = () => setSel([]);
+  $("#pCopy").onclick = copyBox; $("#pPaste").onclick = pasteBox; $("#pSlide").onclick = slideSel; $("#pAuto").onclick = backToAuto;
   $("#ruler").addEventListener("pointerdown", e => { seek(barTime(e)); });
   let drag = null;  // {a: anchor time, edge: "l" | "r" | null}
   stripEl.addEventListener("pointerdown", e => {
-    stripEl.setPointerCapture(e.pointerId); vsrc.pause();
+    stripEl.setPointerCapture(e.pointerId); vsrc.pause(); if (R.sel.length) setSel([]);
     const t = barTime(e), edge = e.target.classList.contains("rh") ? (e.target.classList.contains("l") ? "l" : "r") : null;
     drag = edge ? {a: edge === "l" ? +fb.value : +fa.value, edge} : {a: t, edge: null};
     if (!edge) seek(t);
@@ -1199,18 +1427,22 @@ async function showReview(j) {
   $("#stepB").onclick = () => { vsrc.pause(); seek(cur() - stepF); }; $("#stepF").onclick = () => { vsrc.pause(); seek(cur() + stepF); };
 
   // ----- fixes: list, undo / redo, autosave -----
-  function ovText(o) { return o.mode === "ok" ? "looked at, accepted" : o.mode === "hold" ? "keep previous box" : o.box ? `box ${o.box[2] - o.box[0]}×${o.box[3] - o.box[1]} at ${o.box[0]},${o.box[1]}` : "no child"; }  // hoisted: used by renderMarks above
+  function ovText(o) { return o.mode === "ok" ? "looked at, accepted" : o.mode === "hold" ? "keep previous box" : o.box ? `box ${o.box[2] - o.box[0]}×${o.box[3] - o.box[1]} at ${o.box[0]},${o.box[1]}${o.to ? `, sliding to ${o.to[0]},${o.to[1]}` : ""}` : "no child"; }  // hoisted: used by renderMarks above
   function drawOvs() {
     $("#ovs").innerHTML = R.overrides.map((o, i) => `<li><span>${fmt(o.start)} – ${fmt(o.end)}</span><span>${ovText(o)}</span><span class="spacer"></span>
       <button class="ghost" data-go="${i}">Show</button><button class="ghost danger" data-rm="${i}" aria-label="Delete the fix from ${fmt(o.start)} to ${fmt(o.end)}">Delete</button></li>`).join("")
       || `<li class="none">No fixes yet.</li>`;
     $("#undo").disabled = !R.hist.length; $("#redo").disabled = !R.redo.length;
-    drawFixTrack();
+    drawFixTrack(); renderPieces();
   }
-  const snap = () => JSON.stringify(R.overrides);
-  const mutate = fn => { R.hist.push(snap()); R.redo = []; fn(); R.dirty = true; drawOvs(); scheduleSave(); };
-  const undo = () => { if (!R.hist.length) return; R.redo.push(snap()); R.overrides = JSON.parse(R.hist.pop()); R.dirty = true; drawOvs(); scheduleSave(); };
-  const redo = () => { if (!R.redo.length) return; R.hist.push(snap()); R.overrides = JSON.parse(R.redo.pop()); R.dirty = true; drawOvs(); scheduleSave(); };
+  const ovJson = () => JSON.stringify(R.overrides);
+  const snap = () => JSON.stringify({o: R.overrides, c: R.cuts});
+  const restore = s => { const v = JSON.parse(s); R.overrides = v.o; R.cuts = v.c; };
+  // after a change: only fixes go to the server (cuts live in this browser)
+  const touch = before => { saveCuts(); if (ovJson() !== before) { R.dirty = true; scheduleSave(); } drawOvs(); };
+  const mutate = fn => { const b = ovJson(); R.hist.push(snap()); R.redo = []; fn(); touch(b); };
+  const undo = () => { if (!R.hist.length) return; const b = ovJson(); R.redo.push(snap()); restore(R.hist.pop()); touch(b); };
+  const redo = () => { if (!R.redo.length) return; const b = ovJson(); R.hist.push(snap()); restore(R.redo.pop()); touch(b); };
   $("#undo").onclick = undo; $("#redo").onclick = redo;
   $("#ovs").addEventListener("click", e => {
     const rm = e.target.closest("[data-rm]"), go = e.target.closest("[data-go]");
@@ -1286,14 +1518,26 @@ async function showReview(j) {
     if (!start) return;
     const [x, y, w] = drawn(e); start = null; setDraw(false);
     if (w < 60) { toast("That box is too small; drag a larger one.", true); return; }
-    setFix([x, y, x + w, y + Math.round(w * 9 / 16)]);
-    toast(`Box set for ${fmt(targetSpan()[0])} – ${fmt(targetSpan()[1])}. Ctrl+Z undoes it.`);
+    const sp = setFix([x, y, x + w, y + Math.round(w * 9 / 16)]);
+    toast(`Box set for ${spanText(sp)}. Ctrl+Z undoes it.`);
   });
 
   R.onKey = e => {
     if ($("#settings").open || $("#export").open) return;
     const tag = e.target.tagName, k = e.key.toLowerCase();
-    if (e.key === "Escape") { if (R.drawing) { start = null; setDraw(false); } else if (!/INPUT|SELECT|TEXTAREA/.test(tag)) clearRange(); return; }
+    const typing = /INPUT|SELECT|TEXTAREA/.test(tag);
+    if (e.key === "Escape") { if (R.drawing) { start = null; setDraw(false); } else if (!typing) { clearRange(); if (R.sel.length) setSel([]); } return; }
+    if (!typing && e.altKey && !e.ctrlKey && !e.metaKey && e.key.startsWith("Arrow")) {
+      e.preventDefault(); vsrc.pause();
+      const n = e.shiftKey ? 10 : 1;
+      nudge(e.key === "ArrowLeft" ? -n : e.key === "ArrowRight" ? n : 0, e.key === "ArrowUp" ? -n : e.key === "ArrowDown" ? n : 0);
+      return;
+    }
+    if (!typing && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+      if (k === "a") { e.preventDefault(); selectAll(); return; }
+      if (k === "c" && !String(getSelection())) { e.preventDefault(); copyBox(); return; }
+      if (k === "v" && boxClip) { e.preventDefault(); pasteBox(); return; }
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === "z" || k === "y") && !/INPUT|SELECT|TEXTAREA/.test(tag)) { e.preventDefault(); if (k === "z" && e.shiftKey || k === "y") redo(); else undo(); return; }
     if (/INPUT|SELECT|TEXTAREA/.test(tag) || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.code === "Space") { if (tag === "BUTTON" || tag === "A") return; e.preventDefault(); toggle(); }
@@ -1305,6 +1549,8 @@ async function showReview(j) {
     else if (k === "p") jump(-1);
     else if (k === "i") { fa.value = cur().toFixed(2); if (fb.value !== "" && +fb.value <= +fa.value) fb.value = ""; showRange(); }
     else if (k === "o") { fb.value = cur().toFixed(2); if (fa.value === "" || +fa.value >= +fb.value) fa.value = Math.max(0, +fb.value - 1).toFixed(2); showRange(); trimFollowed(); }
+    else if (k === "s") splitHere();
+    else if (k === "m") mergeSel();
     else if (k === "=" || k === "+") setZoom(R.zoom * 1.25, cur());
     else if (k === "-") setZoom(R.zoom * 0.8, cur());
   };

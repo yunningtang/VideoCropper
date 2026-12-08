@@ -104,6 +104,19 @@ timeline zoom on the left; confirmed and exported counts on the right.
    Keep previous box, No child here, or draw a box. Fixes are saved at once; the
    preview is re-exported in the background. A newer fix replaces older ones on the
    same moments. Undo and redo cover every step.
+
+   The Tracking row also works like the clips of a video editor. Each stretch with one
+   crop box is a piece: click it to select it, Shift+click for a range, Ctrl+click to
+   add one, Ctrl+A for all of them. With the playhead on a selected piece, whatever you
+   do to the box (drag it, pull a corner, click a window, draw or type a box, Keep
+   previous box, No child here) applies to every selected piece. S splits the piece at
+   the playhead, M merges the selected neighbours, and dragging the line between two
+   pieces moves that cut. While dragged, the box's edges catch on the windows found in
+   the frame (hold Alt to switch that off). Alt + arrow keys nudge the box by 1 px
+   (with Shift: 10 px), Ctrl+C and Ctrl+V copy the box and paste it onto the selected
+   pieces, "Slide to next box" makes a piece glide to the box of the one after it, and
+   "Back to automatic" drops the manual fixes of the selection. To crop a whole video
+   by hand: Ctrl+A, set the box once, then split where the layout changes.
 6. Click "Confirm, next video", which moves you on to the next unreviewed video.
 7. Export… at the top right: choose the videos, the folder (Browse… opens the system
    dialog) and the files. One subfolder per batch is optional. Existing files are not

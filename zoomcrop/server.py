@@ -840,6 +840,14 @@ async def set_overrides(jid: str, request: Request):
             if W and H and (min(W, box[2]) - max(0, box[0]) < 8 or min(H, box[3]) - max(0, box[1]) < 8):
                 raise HTTPException(400, f"That box ({box[0]},{box[1]} to {box[2]},{box[3]}) lies outside the picture ({W}×{H}).")
             item["box"] = box
+            if ov.get("to"):  # the crop glides from the box to this one over the span
+                try:
+                    to = [int(round(float(v))) for v in ov["to"]]
+                except (TypeError, ValueError):
+                    raise HTTPException(400, "A box needs four numbers.")
+                if len(to) != 4 or to[2] - to[0] < 8 or to[3] - to[1] < 8:
+                    raise HTTPException(400, "A box needs a left, top, right and bottom edge, at least 8 px apart.")
+                item["to"] = to
         else:
             item["box"] = None
         clean.append(item)
