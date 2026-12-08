@@ -35,6 +35,7 @@ import numpy as np
 
 from . import motion, timeline, work
 from .analyze import FACE_MIN_VOTES, FACE_SAME, Cancelled, FaceReader, code_version, names_match
+from .detect import iou
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = Path(os.environ.get("ZC_WORKSPACE") or ROOT / "workspace")
@@ -486,6 +487,12 @@ def settle(job: dict, queue_render: bool = True) -> bool:
         same = [p for p in job["participants"] if not p.get("anon") and names_match(p["name"], prev)]
         if len(same) == 1:
             d = dict(d, pid=same[0]["id"])
+    where = job.pop("prev_where", None)
+    if d["pid"] is None and where:
+        # no name to go by: the person who sits where the crop was last time
+        pid = same_place(job, where)
+        if pid is not None:
+            d = dict(d, pid=pid)
     if d["pid"] is None:
         return False
     job["child_pid"] = d["pid"]
@@ -497,6 +504,47 @@ def settle(job: dict, queue_render: bool = True) -> bool:
     if queue_render:
         enqueue(job, "render")
     return True
+
+
+def crop_places(job: dict, n: int = 60) -> list:
+    """Where the crop was, at moments spread over the video: [[t, box], ...]. Spans set by
+    hand are left out; they say nothing about which person the analysis followed."""
+    try:
+        segs = read_json(JOBDIR / job["id"] / "segments.json")
+    except (OSError, ValueError):
+        return []
+    dur = float(job.get("video", {}).get("duration") or 0)
+    out = []
+    for i in range(n):
+        t = dur * (i + 0.5) / n
+        s = next((x for x in segs if x["start"] <= t < x["end"]), None)
+        if s and s.get("box") and "manual" not in s["flags"]:
+            out.append([round(t, 2), motion.box_at(s, t)])
+    return out
+
+
+def same_place(job: dict, where: list):
+    """The one person whose window lies where the earlier crop was, most of the time."""
+    try:
+        samples = read_json(JOBDIR / job["id"] / "analysis.json")["samples"]
+    except (OSError, ValueError, KeyError):
+        return None
+    times = [smp["t"] for smp in samples]
+    hits: dict = {}
+    for t, box in where:
+        i = min(range(len(times)), key=lambda k: abs(times[k] - t)) if times else None
+        if i is None or abs(times[i] - t) > 1.0 or not box:
+            continue
+        for tl in samples[i]["tiles"]:
+            if tl["pid"] is not None and iou(box, tl["box"]) >= 0.5:
+                hits[tl["pid"]] = hits.get(tl["pid"], 0) + 1
+    ranked = sorted(hits.items(), key=lambda kv: -kv[1])
+    known = {p["id"] for p in job["participants"]}
+    if not ranked or ranked[0][0] not in known or ranked[0][1] < 0.6 * len(where):
+        return None
+    if len(ranked) > 1 and ranked[1][1] > 0.3 * len(where):
+        return None
+    return ranked[0][0]
 
 
 def _cos(a, b) -> float:
@@ -1137,6 +1185,7 @@ def retry(jid: str):
             raise HTTPException(409, "This video is still being processed; try again in a moment.")
         if job.get("child_pid") is not None and job.get("child_name"):
             job["prev_child"] = job["child_name"]
+            job["prev_where"] = crop_places(job)
         job["child_pid"] = None
         # manual fixes are kept: they are spans and boxes, not tied to the analysis
         job["notice"] = ""
@@ -1289,7 +1338,7 @@ def tile_around(src: str, t: float, x: float, y: float):
     frame by both finders (the smallest one when nested), or None."""
     import av
     import cv2
-    from .detect import find_tiles, iou
+    from .detect import find_tiles, iou, settle_sides, side_support
     from .tiledet import MODEL_FILE, TileDetector, merge
     global _tile_finder
     if _tile_finder is None and MODEL_FILE.exists():
@@ -1306,32 +1355,24 @@ def tile_around(src: str, t: float, x: float, y: float):
     learned = _tile_finder.detect(bgr, gray) if _tile_finder is not None else []
     geometric = find_tiles(gray)
     hit = lambda tl: tl.x0 <= x <= tl.x1 and tl.y0 <= y <= tl.y1
-    # The model sees the whole window even when a toolbar or menu cuts into it, so its
-    # box comes first; a geometric box only when it agrees with it (exact edges) or when
-    # the model saw nothing there. Scraps narrower than a tenth of the screen are never
-    # "the window": a click inside a tile must not land on a rectangle inside the picture.
-    model = [tl for tl in learned if hit(tl)]
-    if model:
-        tl = min(model, key=lambda k: (k.x1 - k.x0) * (k.y1 - k.y0))
-        # "agrees" means the same rectangle, not merely the same size: a picture with bars at
-        # its sides (a phone held upright) gives a second rectangle of tile size that starts
-        # at the picture's edge and runs past the window
-        box = lambda k: (k.x0, k.y0, k.x1, k.y1)
-        twin = [g for g in geometric if hit(g) and iou(box(g), box(tl)) >= 0.8]
-        H = gray.shape[0]
-        mx, my = 0.05 * tl.w, 0.05 * tl.h  # a pixel or two over the edge is rounding
-        if not twin and (tl.x0 < -mx or tl.y0 < -my or tl.x1 > W + mx or tl.y1 > H + my):
-            # the model's box runs off the picture, which no window does: a rectangle of
-            # its size that lies inside the picture is the window
-            twin = [g for g in geometric if hit(g) and abs(g.w - tl.w) <= 0.12 * tl.w and abs(g.h - tl.h) <= 0.12 * tl.h
-                    and g.x0 >= 0 and g.y0 >= 0 and g.x1 <= W and g.y1 <= H]
-        if twin:
-            tl = max(twin, key=lambda g: g.score)
-        return [int(tl.x0), int(tl.y0), int(tl.x1), int(tl.y1)]
-    inside = [tl for tl in geometric if hit(tl) and tl.w >= 0.1 * W]
+    # The same merge as the analysis uses: the model sees the whole window even when a
+    # toolbar or menu cuts into it; a geometric box stands in for it only when it is the
+    # same window with its sides on the picture's real edges. Scraps narrower than a
+    # tenth of the screen are never "the window": a click inside a tile must not land on
+    # a rectangle inside the picture.
+    H = gray.shape[0]
+    inside = [tl for tl in merge(learned, geometric, gray) if hit(tl) and (tl.src != "geo" or tl.w >= 0.1 * W)]
     if not inside:
         return None
-    tl = min(inside, key=lambda k: (k.x1 - k.x0) * (k.y1 - k.y0))
+    tl = min(inside, key=lambda k: (k.src == "geo" and bool(learned), k.w * k.h))
+    mx, my = 0.05 * tl.w, 0.05 * tl.h  # a pixel or two over the edge is rounding
+    if tl.src == "model" and (tl.x0 < -mx or tl.y0 < -my or tl.x1 > W + mx or tl.y1 > H + my):
+        # the model's box runs off the picture, which no window does: a rectangle of
+        # its size that lies inside the picture is the window
+        twin = [g for g in geometric if hit(g) and abs(g.w - tl.w) <= 0.12 * tl.w and abs(g.h - tl.h) <= 0.12 * tl.h
+                and g.x0 >= 0 and g.y0 >= 0 and g.x1 <= W and g.y1 <= H]
+        if twin:
+            tl = max(twin, key=lambda g: g.score)
     return [int(tl.x0), int(tl.y0), int(tl.x1), int(tl.y1)]
 
 
@@ -1345,7 +1386,39 @@ async def tile_at(jid: str, t: float, x: float, y: float):
         box = await asyncio.to_thread(tile_around, job["src"], max(0.0, t), x, y)
     except Exception as e:  # a decode hiccup must not break the page
         raise HTTPException(500, f"Could not read that frame: {e}")
-    return {"box": box}
+    return {"box": steady(jid, max(0.0, t), box) if box else box}
+
+
+STEADY_GAP, STEADY_SAME, STEADY_MIN = 3.0, 0.85, 5
+
+
+def steady(jid: str, t: float, box: list) -> list:
+    """One frame gives one reading of a window, and an edge inside the picture (a ceiling
+    line, a pale wall) can pull a side a few pixels in. The analysis read this same window
+    many times: over the stretch around t during which it stood here, each side takes its
+    most common reading, so a click gives one box for a window that stands still, the same
+    at every moment of that stretch."""
+    try:
+        samples = read_json(JOBDIR / jid / "analysis.json")["samples"]
+    except (OSError, ValueError, KeyError):
+        return box
+    if not samples:
+        return box
+    here = lambda smp: [tl["box"] for tl in smp["tiles"] if iou(box, tl["box"]) >= STEADY_SAME]
+    mid = min(range(len(samples)), key=lambda k: abs(samples[k]["t"] - t))
+    near = []
+    for step in (-1, 1):
+        k, last = (mid if step == 1 else mid - 1), samples[mid]["t"]
+        while 0 <= k < len(samples) and abs(samples[k]["t"] - last) <= STEADY_GAP:
+            got = here(samples[k])
+            if got:
+                near += got
+                last = samples[k]["t"]
+            k += step
+    if len(near) < STEADY_MIN:
+        return box
+    mode = lambda vals: max(sorted(set(vals)), key=vals.count)
+    return [int(mode([r[i] for r in near])) for i in range(4)]
 
 
 @app.get("/api/jobs/{jid}/tiles")

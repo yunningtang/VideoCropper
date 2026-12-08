@@ -120,10 +120,17 @@ timeline zoom on the left; confirmed and exported counts on the right.
 
    Two things are pointed out on their own. A box set by hand that sits askew on a
    window of its own size comes up as a span to check ("does not line up with the
-   window found here"): click the child's window there, or press OK if the box is meant
-   that way. A video analysed by an older version of the finder is marked "older
-   analysis"; Re-analyze brings it up to date and keeps your fixes, and Settings can do
-   that for all such videos at once.
+   window found here"): press "Use automatic" to drop the hand-set box and follow the
+   window the analysis found, click the child's window yourself, or press OK if the box
+   is meant that way. A video analysed by an older version of the finder is marked
+   "older analysis"; Re-analyze brings it up to date, keeps your fixes and crops the
+   same person as before without asking again, and Settings can do that for all such
+   videos at once.
+
+   A click on a window gives the same box at every moment the window stands still: the
+   measurement in that one frame is settled against the analysis's readings of the same
+   window. A video that cannot be processed says why in plain words, with the technical
+   report one click away.
 6. Click "Confirm, next video", which moves you on to the next unreviewed video.
 7. Export… at the top right: choose the videos, the folder (Browse… opens the system
    dialog) and the files. One subfolder per batch is optional. Existing files are not

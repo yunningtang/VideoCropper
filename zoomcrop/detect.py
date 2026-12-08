@@ -238,6 +238,71 @@ def _snap(gray, box, sides: str, win: int = 5):
     return x0, y0, x1, y1
 
 
+def _side_profiles(gray, box, reach: int):
+    """For each side of a box that can be checked ("l", "r", "t", "b"): (first index, share
+    of the side's middle four fifths backed by an edge, per column or row) over the
+    positions within reach of it. A side on the frame boundary cannot be checked."""
+    H, W = gray.shape
+    x0, y0, x1, y1 = (int(v) for v in box)
+    out = {}
+    if x1 - x0 < 16 or y1 - y0 < 16:
+        return out
+    ya, yb = max(0, y0 + (y1 - y0) // 10), min(H, y1 - (y1 - y0) // 10)
+    xa, xb = max(0, x0 + (x1 - x0) // 10), min(W, x1 - (x1 - x0) // 10)
+    for name, x in (("l", x0), ("r", x1)):
+        lo, hi = max(0, x - reach - 2), min(W, x + reach + 2)
+        if 2 < x < W - 2 and yb - ya > 8 and hi - lo > 4:
+            out[name] = (lo, _edges(gray[ya:yb, lo:hi])[1].mean(axis=0))
+    for name, y in (("t", y0), ("b", y1)):
+        lo, hi = max(0, y - reach - 2), min(H, y + reach + 2)
+        if 2 < y < H - 2 and xb - xa > 8 and hi - lo > 4:
+            out[name] = (lo, _edges(gray[lo:hi, xa:xb])[0].mean(axis=1))
+    return out
+
+
+def side_support(gray, box, slack: int = 2) -> float:
+    """How well the worst-backed side of a box sits on an edge of the picture, 0..1
+    (1 when no side can be checked). slack: how many pixels off the edge may be."""
+    worst = 1.0
+    for name, (lo, prof) in _side_profiles(gray, box, slack).items():
+        at = {"l": box[0], "r": box[2], "t": box[1], "b": box[3]}[name] - lo
+        near = prof[max(0, at - 1 - slack):at + 1 + slack]
+        worst = min(worst, float(near.max()) if near.size else 0.0)
+    return worst
+
+
+def settle_sides(gray, box, reach: int | None = None):
+    """Move each side of a box that lies on no edge onto the nearest clear edge within
+    reach, if that brings the box no further from 16:9. A box built from two sides and
+    the aspect ratio can have its other sides a border's width off the real ones."""
+    x0, y0, x1, y1 = (int(v) for v in box)
+    reach = reach or max(12, round(0.07 * (x1 - x0)))
+    new = {"l": x0, "r": x1, "t": y0, "b": y1}
+    for name, (lo, prof) in _side_profiles(gray, box, reach).items():
+        at = new[name] - lo
+        near = prof[max(0, at - 3):at + 3]
+        if near.size and near.max() >= 0.5:
+            continue  # already on an edge
+        on = np.nonzero(prof >= 0.6)[0]
+        if on.size == 0:
+            continue
+        # runs of edge positions; the box side is the run's end towards the inside
+        runs, start = [], on[0]
+        for i, c in enumerate(on):
+            if i + 1 == len(on) or on[i + 1] != c + 1:
+                runs.append((int(start), int(c)))
+                start = on[i + 1] if i + 1 < len(on) else None
+        inner = [(b if name in "lt" else a + 1) for a, b in runs]
+        best = min(inner, key=lambda c: abs(c - at))
+        if abs(best - at) <= reach:
+            new[name] = lo + best
+    nb = (new["l"], new["t"], new["r"], new["b"])
+    if nb == (x0, y0, x1, y1) or nb[2] - nb[0] < 16 or nb[3] - nb[1] < 16:
+        return (x0, y0, x1, y1)
+    off = lambda b: abs((b[2] - b[0]) / (b[3] - b[1]) - ASPECT)
+    return nb if off(nb) <= off((x0, y0, x1, y1)) + 0.02 * ASPECT else (x0, y0, x1, y1)
+
+
 def work_scale(H: int) -> int:
     """The finder works on a half-size image for HD frames."""
     return 2 if H >= 900 else 1

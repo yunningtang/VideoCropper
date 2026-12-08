@@ -17,7 +17,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 9        # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 10       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
 
@@ -337,7 +337,9 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
                 on += 1
             elif best >= OFF_NEAR:
                 off += 1
-        if off >= 2 and off > on:
+        # askew for a good part of the span: a box that was right until the window moved
+        # away under it is as wrong afterwards as one that never fitted
+        if off >= 2 and off >= 0.25 * (on + off):
             s["flags"] = sorted(set(s["flags"]) | {"offwindow"})
 
     def doubtful(s):

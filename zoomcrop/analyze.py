@@ -584,7 +584,7 @@ class Analyzer:
             if lost or not known or abs(t - self.learned_t) >= LEARNED_PERIOD:
                 self.learned_t = t
                 self.n_learned += 1
-                tiles = merge_tiles(self.tiledet.detect(frame.to_ndarray(format="bgr24"), gray), tiles)
+                tiles = merge_tiles(self.tiledet.detect(frame.to_ndarray(format="bgr24"), gray), tiles, gray)
                 # A box only the model gave jitters by a few pixels from frame to frame,
                 # which would break the track; when it is the known window with a small
                 # shift and the same size, keep the window's box.

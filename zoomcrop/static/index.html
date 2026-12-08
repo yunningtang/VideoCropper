@@ -118,9 +118,11 @@ main:focus { outline: none; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin: 10px 12px; }
 .card h3 { margin: 0 0 4px; font-size: 13px; }
 .card .desc, .pane .desc { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
-.titlebar { display: flex; align-items: center; gap: 6px; padding: 0 10px; height: 30px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.titlebar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; padding: 3px 10px; min-height: 30px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .titlebar h2 { margin: 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.titlebar button { min-height: 22px; padding: 1px 8px; font-size: 12px; }
+.titlebar button { min-height: 22px; padding: 1px 8px; font-size: 12px; white-space: nowrap; flex: none; }
+.titlebar label, .titlebar .muted { white-space: nowrap; }
+.errmore { margin-top: 12px; } .errmore summary { cursor: pointer; color: var(--muted); font-size: 12px; } .errmore .errtext { max-height: 240px; overflow: auto; }
 .labelbox { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; margin-right: 4px; }
 .labelbox input { width: 90px; min-height: 22px; padding: 1px 6px; font-size: 12px; }
 .job .name small { font-size: 10.5px; }
@@ -173,7 +175,7 @@ kbd { font: inherit; font-size: 10.5px; border: 1px solid var(--line2); border-r
 .ed-left { display: flex; flex-direction: column; min-width: 0; grid-column: 1; grid-row: 3; min-height: 0; }
 .editor > .splitter.v2 { grid-column: 2; grid-row: 3; }
 .ed-side { grid-column: 3; grid-row: 3; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; background: var(--panel); border-left: 1px solid var(--line); }
-@container (max-width: 1000px) { .editor { grid-template-columns: 1fr; grid-template-rows: auto auto auto auto; } .ed-left, .ed-side { grid-column: 1; grid-row: auto; } .editor > .splitter.v2 { display: none; } .ed-side { border-left: 0; border-top: 1px solid var(--line); } }
+@container (max-width: 1000px) { .editor { grid-template-columns: 1fr; grid-template-rows: auto auto auto auto; height: auto; } .ed-left, .ed-side { grid-column: 1; grid-row: auto; } .editor > .splitter.v2 { display: none; } .ed-side { border-left: 0; border-top: 1px solid var(--line); overflow: visible; } .ed-tlrow { flex: none; } }
 .ed-viewers { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border-bottom: 1px solid var(--line); }
 .viewer { min-width: 0; background: var(--bg); padding: 6px 8px 8px; }
 .vlabel { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .06em; }
@@ -408,9 +410,9 @@ function chip(j) {
     if (exportState(j) === "current") return ["Exported", "rev"];
     if (exportState(j) === "stale") return ["Changed since export", "flag"];
     if (j.notice && !j.reviewed) return ["Check who was cropped", "flag"];
-    return j.reviewed ? ["Reviewed", "rev"] : j.summary?.review_n ? [`${j.summary.review_n} to check`, "flag"] : ["Ready to review", "done"];
+    return j.reviewed ? ["Confirmed", "rev"] : j.summary?.review_n ? [`${j.summary.review_n} to check`, "flag"] : ["Ready to review", "done"];
   }
-  return {queued: ["Queued", "wait"], analyzing: ["Analyzing", "run"], rendering: ["Exporting", "run"], choose: ["Choose child", "ask"], error: ["Failed", "err"]}[j.status] || [j.status, "wait"];
+  return {queued: ["Queued", "wait"], analyzing: ["Analyzing", "run"], rendering: ["Cropping", "run"], choose: ["Choose child", "ask"], error: ["Failed", "err"]}[j.status] || [j.status, "wait"];
 }
 function eta(j) {
   if (!j.started || j.progress < 0.03) return "";
@@ -449,19 +451,31 @@ function renderList() {
     if (j.status === "done" && j.summary) meta = `${j.child_name || "manual area"} · ${j.summary.visible_pct}%${j.summary.review_n ? ` · ${j.summary.review_n} to check` : ""}${j.n_overrides ? ` · ${j.n_overrides} fix${j.n_overrides > 1 ? "es" : ""}` : ""}${j.outdated ? " · older analysis" : ""}`;
     else if (isBusy(j)) meta = `${(j.progress * 100).toFixed(0)}% · ${eta(j)}`;
     else if (j.status === "choose") meta = "Waiting for you to pick the child";
-    else if (j.status === "error") meta = j.error;
-    return `<li><button class="job" data-id="${j.id}" ${j.id === S.sel ? `aria-current="true"` : ""} title="${esc(j.name)} · ${esc(label)}">
+    else if (j.status === "error") meta = whyFailed(j.error);
+    return `<li data-k="${j.id}"><button class="job" data-id="${j.id}" ${j.id === S.sel ? `aria-current="true"` : ""} title="${esc(j.name)} · ${esc(label)}">
       <span class="row"><i class="st ${cls}"></i><span class="name">${esc(j.label || j.name)}${j.label ? ` <small class="muted">${esc(j.name)}</small>` : ""}</span><span class="lbl">${j.batch && !S.batch ? `${esc(j.batch)} · ` : ""}${esc(label)}</span></span>
       ${meta ? `<span class="meta">${esc(meta)}</span>` : ""}${isBusy(j) ? `<span class="bar"><i style="width:${(j.progress * 100).toFixed(1)}%"></i></span>` : ""}</button></li>`;
-  }).join("");
-  const html = ups + rows || `<li class="listnone">${S.jobs.length ? (words.length ? `Nothing matches "${esc(S.q)}" here.` : "No videos in this group.") : "No videos yet. Drop a recording above to start."}</li>`;
+  });
+  const html = ups + rows.join("") || `<li class="listnone">${S.jobs.length ? (words.length ? `Nothing matches "${esc(S.q)}" here.` : "No videos in this group.") : "No videos yet. Drop a recording above to start."}</li>`;
   const el = $("#jobs");
   if (el.dataset.html === html) return;
   const focused = document.activeElement?.closest?.(".job")?.dataset.id;  // keep keyboard focus across re-renders
-  el.dataset.html = html; el.innerHTML = html;
+  el.dataset.html = html;
+  // the same videos in the same order: only the rows that changed are replaced, so a row
+  // that is not moving stays the same element under the pointer while others report progress
+  const kids = [...el.children];
+  if (!ups && rows.length && kids.length === shown.length && shown.every((j, i) => kids[i].dataset.k === j.id)) {
+    rows.forEach((r, i) => { if (kids[i].dataset.h !== r) { kids[i].outerHTML = r; el.children[i].dataset.h = r; } });
+  } else {
+    el.innerHTML = html;
+    if (!ups) rows.forEach((r, i) => { if (el.children[i]) el.children[i].dataset.h = r; });
+  }
   if (focused) $(`.job[data-id="${focused}"]`)?.focus();
 }
 $("#jobs").addEventListener("click", e => { const j = e.target.closest(".job[data-id]"); if (j) select(j.dataset.id); });
+// a row that reports progress is redrawn every second: the press alone selects it, so a click
+// that straddles a redraw is not lost
+$("#jobs").addEventListener("pointerdown", e => { const j = e.button === 0 && e.target.closest(".job[data-id]"); if (j) select(j.dataset.id); });
 $("#filters").addEventListener("click", e => { const b = e.target.closest("[data-f]"); if (b) { S.filter = b.dataset.f; renderList(); } });
 $("#batchSel").onchange = e => { S.batch = e.target.value; renderList(); };
 $("#search").addEventListener("input", e => { S.q = e.target.value.trim(); renderList(); });
@@ -507,16 +521,16 @@ const emptyHtml = () => `<div class="empty"><h2>Crop the child's video out of Zo
   <ol><li>Drop Zoom recordings on the left. You can drop many at once, or a whole folder.</li>
   <li>The tool follows the video tile as it moves and resizes, and tells people apart by the name label in the tile's corner, or by face when the recording shows no labels.</li>
   <li>The first time, it asks you which person is the child and remembers the other person as an experimenter, by name or by face. From then on, whoever is left once the experimenters are taken out is the child; it only asks again when a third person shows up.</li>
-  <li>When a video is done, play it back next to the original, check the spans marked on the timeline, then mark it as reviewed.</li>
+  <li>When a video is done, play it back next to the original, check the spans marked on the timeline, then click Confirm.</li>
   <li>Nothing is saved outside this tool until you click Export and choose a folder.</li></ol></div>`;
 
 const head = (j, extra = "") => `<div class="titlebar"><h2>${esc(j.name)}</h2><span class="spacer"></span>${extra}
-  <button class="ghost" data-act="retry" title="Discard the current result and manual fixes and analyze from scratch">Re-analyze</button>
+  <button class="ghost" data-act="retry" title="Analyze this video again from scratch. Your manual fixes are kept.">Re-analyze</button>
   <button class="ghost danger" data-act="delete" title="Remove from this list. The original video and anything you exported are kept.">Remove</button></div>`;
 
 function showProgress(j) {
   $("#main").innerHTML = `${head(j)}<div class="card">
-    <ol class="steps"><li id="st1">1. Analyze layout and names</li><li id="st2">2. Crop and export</li></ol>
+    <ol class="steps"><li id="st1">Analyze layout and names</li><li id="st2">Crop the child's video</li></ol>
     <div class="bigbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="pwrap"><i id="pbar"></i></div>
     <p id="ptext" class="desc"></p></div>`;
   updateProgress(j);
@@ -530,12 +544,22 @@ function updateProgress(j) {
   $("#pwrap").setAttribute("aria-valuenow", pct);
   $("#pwrap").setAttribute("aria-label", rendering ? "Export progress" : "Analysis progress");
   $("#ptext").textContent = j.status === "queued" ? "Queued behind other videos. You can look at other videos in the meantime; it will not slow this down."
-    : `${rendering ? "Step 2, exporting" : "Step 1, analyzing"}: ${pct}%. ${eta(j)}`;
+    : `${rendering ? "Step 2, cropping" : "Step 1, analyzing"}: ${pct}%. ${eta(j)}`;
+}
+// what went wrong in words a person can act on; the raw report stays one click away
+function whyFailed(err) {
+  const e = String(err || "");
+  if (/Invalid data found|InvalidDataError|moov atom|no video stream|IndexError/i.test(e)) return "This file is not a video the tool can read. It is damaged, incomplete (for example a recording that was still being saved), or not a video at all.";
+  if (/No such file|FileNotFoundError|Errno 2\b/i.test(e)) return "The video file is no longer where it was. It was moved, renamed or deleted, or its drive is not connected.";
+  if (/PermissionError|Permission denied|Errno 13\b/i.test(e)) return "The video file could not be opened. Another program is using it, or this account may not read it.";
+  if (/No space left|Errno 28\b|MemoryError/i.test(e)) return "The computer ran out of disk space or memory while working on this video.";
+  return "Something went wrong while working on this video.";
 }
 function showError(j) {
-  $("#main").innerHTML = `${head(j)}<div class="card" role="alert"><h3>This video could not be processed</h3><p class="errtext">${esc(j.error)}</p>
-    <p class="desc">This is usually a damaged file or an unusual format. Try once more; if it fails again, the details are in <code>workspace/jobs/${j.id}/error.log</code>.</p>
-    <button class="primary" data-act="retry">Try again</button></div>`;
+  $("#main").innerHTML = `${head(j)}<div class="card" role="alert"><h3>This video could not be processed</h3><p>${esc(whyFailed(j.error))}</p>
+    <p class="desc">Try again once. If it fails the same way, check the file plays in a video player; the original is never changed by this tool.</p>
+    <button class="primary" data-act="retry">Try again</button>
+    <details class="errmore"><summary>Technical details</summary><p class="errtext">${esc(j.error)}</p><p class="desc">Also saved in <code>workspace/jobs/${j.id}/error.log</code>.</p></details></div>`;
 }
 let choosing = { changing: false };
 async function showChoose(j) {
@@ -769,11 +793,11 @@ async function showReview(j) {
   }
   const seek = t => { t = Math.max(0, Math.min(total - 0.01, t)); vsrc.currentTime = t; };
   const toggle = () => { if (vsrc.paused) vsrc.play().catch(() => {}); else vsrc.pause(); };
-  vsrc.addEventListener("play", () => { $("#play").textContent = "Pause"; box.classList.remove("editable"); });
-  vsrc.addEventListener("pause", () => { $("#play").textContent = "Play"; box.classList.add("editable"); });
-  vsrc.addEventListener("error", () => { $("#loading").textContent = "This browser cannot play the recording. The cropped result is not affected."; });
-  vsrc.addEventListener("loadedmetadata", () => { $("#loading").hidden = true; if (keepT) seek(keepT); });
-  vsrc.addEventListener("loadeddata", () => { $("#loading").hidden = true; });
+  vsrc.addEventListener("play", () => { if (!vsrc.isConnected) return; $("#play").textContent = "Pause"; box.classList.remove("editable"); });
+  vsrc.addEventListener("pause", () => { if (!vsrc.isConnected) return; $("#play").textContent = "Play"; box.classList.add("editable"); });
+  vsrc.addEventListener("error", () => { if (!vsrc.isConnected) return; $("#loading").textContent = "This browser cannot play the recording. The cropped result is not affected."; });
+  vsrc.addEventListener("loadedmetadata", () => { if (!vsrc.isConnected) return; $("#loading").hidden = true; if (keepT) seek(keepT); });
+  vsrc.addEventListener("loadeddata", () => { if (!vsrc.isConnected) return; $("#loading").hidden = true; });
   // the review copy (small, seekable) is made in the background the first time; wait for it
   (async function prepare() {
     const me = R;
@@ -798,6 +822,7 @@ async function showReview(j) {
   // ----- the timeline: zoomable, scrollable; ruler, filmstrip, crop blocks, fix clips -----
   const pxPerSec = () => tlinner.clientWidth / total;
   function drawRuler() {
+    if (!tlwrap.isConnected) return;  // the editor was closed; the observer outlives it
     const pps = pxPerSec(), steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
     const step = steps.find(s => s * pps >= 70) || 600, minor = step / 5;
     let html = "";
@@ -836,7 +861,8 @@ async function showReview(j) {
     for (const c of R.cuts) ts.push(c);
     ts.sort((a, b) => a - b);
     const ed = [];
-    for (const t of ts) if (t >= 0 && t <= total + 1e-6 && (!ed.length || t - ed[ed.length - 1] > 1e-3)) ed.push(t);
+    // a time a hair past the end (the last segment rounds up) is the end, not nothing
+    for (const t0 of ts) { const t = Math.min(t0, total); if (t >= 0 && (!ed.length || t - ed[ed.length - 1] > 1e-3)) ed.push(t); }
     const out = [];
     for (let i = 0; i + 1 < ed.length; i++) {
       const a = ed[i], b = ed[i + 1], m = (a + b) / 2, s = segAt(m);
@@ -886,9 +912,10 @@ async function showReview(j) {
     const segs = R.d.segments, reviews = [];
     for (const s of segs) {
       const c = segClass(s); if (c !== "warn" && c !== "miss") continue;
-      const why = s.flags.map(f => R.d.flag_text[f] || f), last = reviews[reviews.length - 1];
-      if (last && s.start - last.end < 0.3) { last.end = s.end; why.forEach(w => last.why.add(w)); if (c === "miss") last.c = "miss"; }
-      else reviews.push({start: s.start, end: s.end, c, why: new Set(why)});
+      const why = s.flags.filter(f => f !== "manual" || !s.flags.includes("offwindow")).map(f => R.d.flag_text[f] || f), last = reviews[reviews.length - 1];
+      const off = s.flags.includes("offwindow");
+      if (last && s.start - last.end < 0.3) { last.end = s.end; why.forEach(w => last.why.add(w)); if (c === "miss") last.c = "miss"; last.off = last.off || off; }
+      else reviews.push({start: s.start, end: s.end, c, why: new Set(why), off});
     }
     R.reviews = reviews;
     const secs = reviews.reduce((a, r) => a + r.end - r.start, 0), sm = R.d.summary || {};
@@ -904,8 +931,8 @@ async function showReview(j) {
         <canvas class="thumb" width="192" height="108" data-t="${((r.start + r.end) / 2).toFixed(3)}" data-box="${r.box ? r.box.join(",") : ""}" title="Click to jump there"></canvas>
         <div class="cmeta"><span class="chip ${r.c === "miss" ? "err" : "flag"}">${r.c === "miss" ? "No child" : "Check"}</span><span>${fmt(r.start)} – ${fmt(r.end)} · ${(r.end - r.start).toFixed(1)}s</span></div>
         <div class="why" title="${esc([...r.why].join("; "))}">${esc([...r.why].join("; "))}</div>
-        <div class="cbtn"><button data-ok="${i}" title="The crop is right here; stop flagging it">OK</button><button class="primary" data-fix="${i}">Fix</button></div></div>`).join("")}</div>`
-      : `<p class="none">Nothing to check. Scrub through once before marking the video as reviewed.</p>`;
+        <div class="cbtn"><button data-ok="${i}" title="The crop is right here; stop flagging it">OK</button>${r.off ? `<button data-auto="${i}" title="Drop the hand-set box for this span and follow the window the analysis found">Use automatic</button>` : ""}<button class="primary" data-fix="${i}">Fix</button></div></div>`).join("")}</div>`
+      : `<p class="none">Nothing to check. Scrub through once before confirming the video.</p>`;
     loadThumbs();
     drawFixTrack();
   }
@@ -984,7 +1011,8 @@ async function showReview(j) {
     if (vthumb.readyState >= 1) next(); else vthumb.addEventListener("loadedmetadata", next, {once: true});
   }
   $("#revlist").addEventListener("click", e => {
-    const ok = e.target.closest("[data-ok]"), thumb = e.target.closest("canvas.thumb"), fix = e.target.closest("[data-fix]");
+    const ok = e.target.closest("[data-ok]"), thumb = e.target.closest("canvas.thumb"), fix = e.target.closest("[data-fix]"), auto = e.target.closest("[data-auto]");
+    if (auto) { const r = R.reviews[+auto.dataset.auto]; vsrc.pause(); seek(r.start + 0.05); mutate(() => supersede(r.start, r.end)); toast(`Hand-set box dropped for ${fmt(r.start)} – ${fmt(r.end)}: the crop follows the window found there. Ctrl+Z undoes it.`); return; }
     if (ok) { const r = R.reviews[+ok.dataset.ok]; if (!R.overrides.some(x => x.mode === "ok" && Math.abs(x.start - r.start) < 1e-3 && Math.abs(x.end - r.end) < 1e-3)) mutate(() => R.overrides.push({start: r.start, end: r.end, mode: "ok", fresh: true})); toast(`${fmt(r.start)} – ${fmt(r.end)} accepted. Ctrl+Z undoes it.`); return; }
     if (thumb) { vsrc.pause(); seek(+thumb.dataset.t); return; }
     if (fix) { const r = R.reviews[+fix.dataset.fix]; vsrc.pause(); seek(r.start + 0.05); setSel([]); setRange(r.start, r.end); toast("Span marked. Click the right tile on the original, or drag the red box."); }
@@ -1002,7 +1030,7 @@ async function showReview(j) {
     if (!to) return;
     const i = S.jobs.findIndex(x => x.id === j.id);
     const next = [...S.jobs.slice(i + 1), ...S.jobs.slice(0, i)].find(x => x.status === "done" && !x.reviewed);
-    if (next) { select(next.id); $("#main").focus(); } else toast("Marked. Every finished video in this batch has been reviewed.");
+    if (next) { select(next.id); $("#main").focus(); } else toast("Confirmed. Every finished video here is confirmed; Export saves them to a folder.");
   });
 
   // ----- live preview: the crop is cut out of the source video in the browser -----
@@ -1038,9 +1066,9 @@ async function showReview(j) {
     if (R.n++ % 30 === 0) {
       tlwrap.setAttribute("aria-valuenow", t.toFixed(1)); tlwrap.setAttribute("aria-valuetext", fmt(t));
       const jj = S.jobs.find(x => x.id === j.id), rs = $("#rstate");
-      if (rs) rs.innerHTML = jj?.rendering ? `<dt>Preview file</dt><dd class="attn">re-exporting ${(jj.rendering.progress * 100).toFixed(0)}%</dd>`
-        : jj?.render_error ? `<dt>Preview file</dt><dd class="attn" title="${esc(jj.render_error)}">re-export failed (hover)</dd>`
-        : jj && jj.output_rev !== undefined && jj.output_rev !== jj.rev ? `<dt>Preview file</dt><dd class="attn">waiting to re-export</dd>`
+      if (rs) rs.innerHTML = jj?.rendering ? `<dt>Preview file</dt><dd class="attn">updating ${(jj.rendering.progress * 100).toFixed(0)}%</dd>`
+        : jj?.render_error ? `<dt>Preview file</dt><dd class="attn" title="${esc(jj.render_error)}">update failed (hover for details)</dd>`
+        : jj && jj.output_rev !== undefined && jj.output_rev !== jj.rev ? `<dt>Preview file</dt><dd class="attn">waiting to update</dd>`
         : jj?.render?.audio === "dropped" ? `<dt>Audio</dt><dd class="attn">could not be kept</dd>` : "";
       if (jj && (jj.exported?.rev !== (R.flowRev ?? null))) { R.flowRev = jj.exported?.rev ?? null; drawFlow(); }
       $("#sbLeft").innerHTML = `${R.dirty || R.saving ? `<span class="warn">unsaved</span>` : "Saved"} · ${R.overrides.length} correction${R.overrides.length === 1 ? "" : "s"} · ${R.reviews.length} to check · <b>${V.width} × ${V.height}</b> · ${(V.fps || 0).toFixed(2)} fps · ${R.zoom.toFixed(1)}× zoom`;
@@ -1286,8 +1314,14 @@ async function showReview(j) {
   let tlDown = null, edgeDrag = null;
   const edgeNear = e => {
     const P = R.pc, r = tlinner.getBoundingClientRect(), x = e.clientX - r.left;
-    let best = -1, bd = 6;
-    for (let i = 1; i < P.length; i++) { const d = Math.abs(P[i].start / total * r.width - x); if (d < bd) { bd = d; best = i; } }
+    // the grab zone of a line is 6 px, but never more than a third of the pieces beside it:
+    // a narrow piece keeps a middle that selects it
+    let best = -1, bd = 1e9;
+    for (let i = 1; i < P.length; i++) {
+      const px = t => t / total * r.width, d = Math.abs(px(P[i].start) - x);
+      const zone = Math.min(6, Math.max(1.5, px(P[i].end - P[i].start) / 3), Math.max(1.5, px(P[i - 1].end - P[i - 1].start) / 3));
+      if (d < zone && d < bd) { bd = d; best = i; }
+    }
     return best > 0 && P[best].end - P[best - 1].start >= 2 * stepF + 1e-4 ? best : -1;
   };
   tl.addEventListener("pointerdown", e => {
@@ -1316,7 +1350,12 @@ async function showReview(j) {
     const first = scrubT === null; scrubT = barTime(e); if (first) requestAnimationFrame(() => { seek(scrubT); scrubT = null; });
   });
   const tlUp = e => {
-    if (edgeDrag) { const g = edgeDrag; edgeDrag = null; if (e.type === "pointerup" && Math.abs(g.t - g.t0) > 1e-4) moveEdge(g); else renderPieces(); return; }
+    if (edgeDrag) {
+      const g = edgeDrag; edgeDrag = null;
+      if (e.type === "pointerup" && Math.abs(g.t - g.t0) > 1e-4) moveEdge(g);
+      else { renderPieces(); if (e.type === "pointerup") { seek(barTime(e)); clickPiece(e); } }  // a press on the line without a drag is a click
+      return;
+    }
     const d = tlDown; tlDown = null;
     if (d && !d.moved && e.type === "pointerup") clickPiece(e);
   };
@@ -1657,7 +1696,7 @@ function openExport(currentId) {
   const cur = done.find(j => j.id === currentId);
   const groups = [
     cur && ["one", `This video: ${cur.name}`, [cur]],
-    ["new", "Reviewed videos not exported yet", done.filter(j => j.reviewed && exportState(j) !== "current")],
+    ["new", "Confirmed videos not exported yet", done.filter(j => j.reviewed && exportState(j) !== "current")],
     ["all", "All finished videos", done],
   ].filter(Boolean);
   const pre = cur ? "one" : groups.find(g => g[0] === "new")[2].length ? "new" : "all";
@@ -1695,7 +1734,7 @@ $("#eGo").onclick = () => busy($("#eGo"), async () => {
       : `Saved ${plural(r.videos, "video")} (${plural(r.files, "file")}) to ${r.dir}`)
       + (r.behind?.length ? `
 
-${plural(r.behind.length, "video")} not saved yet: the preview file is still being re-exported (${r.behind.slice(0, 4).join(", ")}${r.behind.length > 4 ? ", …" : ""}). Export again in a few minutes; they stay in "Reviewed videos not exported yet".` : "");
+${plural(r.behind.length, "video")} not saved yet: the preview file is still being updated (${r.behind.slice(0, 4).join(", ")}${r.behind.length > 4 ? ", …" : ""}). Export again in a few minutes; they stay in "Confirmed videos not exported yet".` : "");
     $("#eOpen").onclick = () => busy($("#eOpen"), () => api("/api/open_folder", {json: {path: r.dir}}));
     $("#eForm").hidden = true; $("#eDone").hidden = false; $("#eClose").focus();
     await poll(); S.shown = unsaved() ? S.shown : ""; refreshMain();
