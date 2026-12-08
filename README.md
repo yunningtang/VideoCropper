@@ -49,7 +49,9 @@ hidden with the Browser and Inspector buttons in the top bar.
 - *Add videos*: drop files or a whole folder on the box, click it to choose files, or
   paste a local path (`D:\Recordings`) and click Add. Dropped files are copied into the
   workspace; a pasted path is read in place, which is the right choice for big batches.
-  The folder's name (B01, B02, ...) becomes the videos' batch.
+  The folder's name (B01, B02, ...) becomes the videos' batch. A dropped video whose
+  file name is already in the list brings up a question: Skip leaves the existing one
+  alone, Replace uploads it again and removes the existing one with its fixes.
 - *Filters*: All, Action (videos that need you: choose the child, failed, or less than
   half of the video visible), Review (analysed, not yet confirmed), Confirmed, Exported.
   Below them a batch drop-down and a search box (file name, person, batch).

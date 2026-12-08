@@ -358,6 +358,12 @@ kbd { font: inherit; font-size: 10.5px; border: 1px solid var(--line2); border-r
     <div class="actions"><button id="eOpen">Open folder</button><button class="primary" id="eClose">Done</button></div>
   </div>
 </dialog>
+<dialog id="dup" aria-labelledby="dTitle">
+  <h2 id="dTitle"></h2>
+  <p id="dText"></p>
+  <ul id="dList" style="max-height:160px;overflow:auto;margin:8px 0;padding-left:18px"></ul>
+  <div class="actions"><button id="dCancel">Cancel</button><button id="dReplace" title="Upload again and remove the copy already in the list, together with its analysis and manual fixes">Replace</button><button class="primary" id="dSkip">Skip</button></div>
+</dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -1619,18 +1625,52 @@ async function pump() {
         x.onerror = () => fail(new Error("upload failed"));
         x.send(u.file);
       });
+      // the copy this upload replaces goes only once the new one has arrived
+      for (const id of u.replace || []) { if (S.sel === id) { if (R) R.dirty = false; S.sel = null; } await api(`/api/jobs/${id}`, {method: "DELETE"}).catch(() => {}); }
     } catch (e) { toast(`${u.name}: ${e.message}`, true); }
     S.uploads.shift(); await poll();
   }
   uploading = false;
 }
-function addFiles(files) {
-  const all = [...files], vids = all.filter(f => VIDEO.test(f.name));
+// Asks what to do with videos whose name is already in the list: "skip", "replace" or null (cancel).
+function askDup(names) {
+  const d = $("#dup"), n = names.length;
+  $("#dTitle").textContent = n === 1 ? "This video is already in the list" : `${n} of these videos are already in the list`;
+  $("#dText").textContent = `Skip leaves ${n === 1 ? "it" : "them"} as ${n === 1 ? "it is" : "they are"}. Replace uploads ${n === 1 ? "it" : "them"} again and removes the existing ${n === 1 ? "copy" : "copies"}, including analysis and manual fixes.`;
+  $("#dList").innerHTML = names.map(x => `<li>${esc(x)}</li>`).join("");
+  return new Promise(done => {
+    let ans = null;
+    $("#dSkip").onclick = () => { ans = "skip"; d.close(); };
+    $("#dReplace").onclick = () => { ans = "replace"; d.close(); };
+    $("#dCancel").onclick = () => d.close();
+    d.onclose = () => done(ans);
+    d.showModal(); $("#dSkip").focus();
+  });
+}
+async function addFiles(files) {
+  const all = [...files]; let vids = all.filter(f => VIDEO.test(f.name));
   if (!vids.length) return toast("No video files found. Supported: mp4, mov, m4v, mkv, avi, webm, wmv.", true);
+  const key = x => x.toLowerCase(), have = new Map();
+  S.jobs.forEach(j => have.set(key(j.name), [...(have.get(key(j.name)) || []), j.id]));
+  S.uploads.forEach(u => have.has(key(u.name)) || have.set(key(u.name), []));
+  const seen = new Set(), dups = vids.filter(f => have.has(key(f.name)) || seen.has(key(f.name)) || !seen.add(key(f.name)));
+  let skipped = 0;
+  if (dups.length) {
+    const ans = await askDup([...new Set(dups.map(f => f.name))]);
+    if (!ans) return;
+    if (ans === "skip") { vids = vids.filter(f => !dups.includes(f)); skipped = dups.length; }
+    else {  // replace: one upload per name, each taking the place of the copies in the list
+      const last = new Map(vids.map(f => [key(f.name), f]));
+      vids = vids.filter(f => last.get(key(f.name)) === f && !S.uploads.some(u => key(u.name) === key(f.name)));
+      vids.forEach(f => { f.replace = have.get(key(f.name)) || []; });
+    }
+    if (!vids.length) return toast(`Skipped ${plural(skipped, "video")} already in the list.`);
+  }
   // a dropped or picked folder names the batch (the file's parent folder, e.g. B06)
   const batchOf = f => f.batch ?? ((f.webkitRelativePath || "").split("/").slice(-2, -1)[0] || "");
-  vids.forEach(f => S.uploads.push({name: f.name, file: f, p: 0, batch: batchOf(f)}));
-  toast(`Added ${plural(vids.length, "video")}${all.length > vids.length ? `, skipped ${plural(all.length - vids.length, "other file")}` : ""}.`);
+  vids.forEach(f => S.uploads.push({name: f.name, file: f, p: 0, batch: batchOf(f), replace: f.replace}));
+  const other = all.filter(f => !VIDEO.test(f.name)).length;
+  toast(`Added ${plural(vids.length, "video")}${skipped ? `, skipped ${skipped} already in the list` : ""}${other ? `, skipped ${plural(other, "other file")}` : ""}.`);
   S.filter = "all"; renderList(); pump();
 }
 async function walk(entry, out, folder = "") {
