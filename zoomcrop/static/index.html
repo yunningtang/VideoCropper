@@ -77,6 +77,7 @@ main:focus { outline: none; }
 .phead button { min-height: 20px; padding: 0 6px; font-size: 11px; text-transform: none; letter-spacing: 0; }
 .addbox { border-bottom: 1px solid var(--line); background: var(--panel2); }
 .addbox[hidden] { display: none; }
+[hidden] { display: none !important; }  /* also where a rule sets display (labels, flex rows) */
 .drop { margin: 8px; padding: 10px 8px; border: 1px dashed var(--line2); border-radius: var(--radius); text-align: center; color: var(--muted); cursor: pointer; font-size: 12px; }
 .drop strong { display: block; color: var(--text); font-weight: 500; }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }
@@ -285,6 +286,7 @@ kbd { font: inherit; font-size: 10.5px; border: 1px solid var(--line2); border-r
   <button class="ghost tgl" id="tglInspector" aria-pressed="true" title="Show or hide the inspector">Inspector</button>
   <span class="sep"></span>
   <button id="openSettings">Settings</button>
+  <button class="ghost" id="signOut" hidden>Sign out</button>
   <button id="openExport" class="primary" title="Save finished results to a folder you choose">Export…</button>
 </header>
 <div class="layout" id="layout">
@@ -355,6 +357,7 @@ const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const api = async (url, opt = {}) => {
   if (opt.json !== undefined) { opt.body = JSON.stringify(opt.json); opt.headers = {"Content-Type": "application/json"}; opt.method ??= "POST"; }
   const r = await fetch(url, opt);
+  if (r.status === 401 && S.hosted) { location.href = "/login"; throw new Error("Sign in first."); }
   if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
   return r.json();
 };
@@ -467,6 +470,7 @@ async function poll() {
   try {
     const st = await api("/api/state");
     S.jobs = st.jobs; S.settings = st.settings; S.clock = st.now - Date.now() / 1000;
+    if (st.hosted && !S.hosted) hostedMode();
     if (S.sel && !S.jobs.some(j => j.id === S.sel)) S.sel = null;
     if (!S.sel && S.jobs.length) S.sel = (S.jobs.find(j => j.status === "choose") || S.jobs[S.jobs.length - 1]).id;
     if (offline) { offline = 0; $("#offline").hidden = true; }
@@ -1374,6 +1378,18 @@ $("#sSave").onclick = () => busy($("#sSave"), async () => {
   $("#settings").close(); toast("Saved. The output size applies to videos processed from now on."); await poll(); S.shown = ""; refreshMain();
 });
 
+/* ---------- hosted: the app runs on a server, not on this computer ---------- */
+// videos come in by upload only and an export is downloaded as one zip file
+function hostedMode() {
+  S.hosted = true;
+  document.querySelector(".pathrow").hidden = true;
+  document.querySelector("label[for=eDir]").hidden = document.querySelector(".dirrow").hidden = true;
+  $("#eGo").textContent = "Download"; $("#eOpen").hidden = true;
+  $("#openExport").title = "Download finished results as one zip file";
+  $("#signOut").hidden = false;
+  $("#signOut").onclick = () => busy($("#signOut"), async () => { await api("/api/logout", {json: {}}); location.href = "/login"; });
+}
+
 /* ---------- export ---------- */
 let exportIds = () => [];
 function openExport(currentId) {
@@ -1405,7 +1421,7 @@ $("#eGo").onclick = () => busy($("#eGo"), async () => {
   const err = m => { $("#eErr").textContent = m; };
   const ids = exportIds();
   if (!ids.length) return err("There is nothing to export in that group yet.");
-  if (!$("#eDir").value.trim()) { $("#eDir").focus(); return err("Choose where to save: click Browse, or type a folder path."); }
+  if (!S.hosted && !$("#eDir").value.trim()) { $("#eDir").focus(); return err("Choose where to save: click Browse, or type a folder path."); }
   const req = {ids, dest: $("#eDir").value, include: {video: $("#eVideo").checked, segments: $("#eSeg").checked, report: $("#eRep").checked, summary: $("#eSum").checked}, by_batch: !$("#eBatchRow").hidden && $("#eBatch").checked};
   try {
     let r = await api("/api/export", {json: req});
@@ -1414,7 +1430,9 @@ $("#eGo").onclick = () => busy($("#eGo"), async () => {
       if (!confirm(`${plural(r.n_conflicts, "file")} with the same name already exist in that folder:\n\n${r.conflicts.join("\n")}${more}\n\nReplace them?`)) return;
       r = await api("/api/export", {json: {...req, overwrite: true}});
     }
-    $("#eDoneText").textContent = `Saved ${plural(r.videos, "video")} (${plural(r.files, "file")}) to ${r.dir}`
+    if (r.download) { const a = document.createElement("a"); a.href = r.download; a.download = ""; document.body.append(a); a.click(); a.remove(); }
+    $("#eDoneText").textContent = (r.download ? `Downloading ${plural(r.videos, "video")} (${plural(r.files, "file")}) as one zip file. It is saved where your browser keeps downloads.`
+      : `Saved ${plural(r.videos, "video")} (${plural(r.files, "file")}) to ${r.dir}`)
       + (r.behind?.length ? `
 
 ${plural(r.behind.length, "video")} not saved yet: the preview file is still being re-exported (${r.behind.slice(0, 4).join(", ")}${r.behind.length > 4 ? ", …" : ""}). Export again in a few minutes; they stay in "Reviewed videos not exported yet".` : "");

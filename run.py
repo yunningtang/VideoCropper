@@ -1,4 +1,7 @@
-"""Start the local web app:  python run.py  [--port 8756] [--no-browser]
+"""Start the web app:  python run.py  [--port 8756] [--no-browser]
+
+On a server for several people:  ZC_PASSWORD=... python run.py --hosted
+(listens on every address, asks for the password, upload and download only).
 
 Writes a line to server.log at start, once a minute while alive, and on the way out
 (with the reason when the console tells us: window closed, Ctrl+C, logoff). If the log
@@ -62,17 +65,25 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8756)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--hosted", action="store_true", help="serve several people over the network (needs ZC_PASSWORD)")
+    ap.add_argument("--host", default=None, help="address to listen on (default 127.0.0.1, or 0.0.0.0 with --hosted)")
     args = ap.parse_args()
+    hosted = args.hosted or os.environ.get("ZC_HOSTED", "") not in ("", "0")
+    if hosted:
+        os.environ["ZC_HOSTED"] = "1"  # read by zoomcrop.server when uvicorn imports it
+        if len(os.environ.get("ZC_PASSWORD", "")) < 8:
+            sys.exit("Hosted mode needs a password of at least 8 characters in the ZC_PASSWORD environment variable.")
+    host = args.host or ("0.0.0.0" if hosted else "127.0.0.1")
     url = f"http://127.0.0.1:{args.port}"
     note(f"start, python {sys.executable}, started by [{parent_name()}]")
     atexit.register(lambda: note("exit (normal shutdown)"))
     watch_console()
     threading.Thread(target=heartbeat, daemon=True).start()
-    if not args.no_browser:
+    if not args.no_browser and not hosted:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     print(f"\n  Zoom Child Crop is running at {url}\n  Close this window to quit.\n")
     try:
-        uvicorn.run("zoomcrop.server:app", host="127.0.0.1", port=args.port, log_level="warning")
+        uvicorn.run("zoomcrop.server:app", host=host, port=args.port, log_level="warning")
     except BaseException as e:
         note(f"exit with {type(e).__name__}: {e}")
         raise

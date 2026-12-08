@@ -23,3 +23,7 @@ runs/
 yolo11n.pt
 weights/
 .vscode/
+
+# hosted deployment: secrets and the server's data
+.env
+server-data/

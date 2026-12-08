@@ -1,11 +1,19 @@
-"""Local web app: drop videos in, watch progress, review and correct the crops.
+"""Web app: drop videos in, watch progress, review and correct the crops.
 
-Everything runs on this machine; the server only listens on 127.0.0.1.
+Local (the default): everything runs on this machine; the server only listens on
+127.0.0.1.
+
+Hosted (ZC_HOSTED=1): the same app on a server that several people reach with a
+browser. Every request needs the shared password (ZC_PASSWORD), videos come in by
+upload only, and an export is downloaded as one zip file instead of being written to
+a folder. Paths, folder dialogs and the file manager of the server are never offered.
 """
 from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -17,10 +25,11 @@ import threading
 import time
 import traceback
 import uuid
+import zipfile
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 import numpy as np
 
@@ -28,13 +37,19 @@ from . import motion, timeline, work
 from .analyze import FACE_MIN_VOTES, FACE_SAME, Cancelled, FaceReader, code_version, names_match
 
 ROOT = Path(__file__).resolve().parent.parent
-WORK = ROOT / "workspace"
+WORK = Path(os.environ.get("ZC_WORKSPACE") or ROOT / "workspace")
+HOSTED = os.environ.get("ZC_HOSTED", "") not in ("", "0")
+PASSWORD = os.environ.get("ZC_PASSWORD", "")
+# hosted only: a video is removed from the server this many days after it was exported
+# (and not changed since); 0 keeps everything until someone clicks Remove
+KEEP_DAYS = float(os.environ.get("ZC_KEEP_DAYS") or 0)
+EXPORTS = WORK / "exports"  # hosted only: zip files waiting to be downloaded
 UPLOADS = WORK / "uploads"
 JOBDIR = WORK / "jobs"
 SETTINGS_FILE = WORK / "settings.json"
 STATIC = Path(__file__).resolve().parent / "static"
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".wmv"}
-N_WORKERS = 4        # videos analysed or rendered at the same time (each in its own process)
+N_WORKERS = int(os.environ.get("ZC_WORKERS") or 4)  # videos analysed or rendered at the same time (each in its own process)
 MAX_ATTEMPTS = 2     # a task that fails is run once more before the video is marked as failed
 CACHE = WORK / "cache"  # analysis results by video content, so a re-added video is not analysed again
 
@@ -60,24 +75,133 @@ app = FastAPI(title="Zoom child crop")
 lock = threading.RLock()
 
 
+def _hostname(netloc: str) -> str:
+    netloc = netloc.split("//", 1)[-1]
+    return netloc.split("]")[0] + "]" if netloc.startswith("[") else netloc.split(":", 1)[0]
+
+
+# -- hosted mode: one shared password, a signed cookie ---------------------------------
+COOKIE = "zc_session"
+SESSION_DAYS = 30
+OPEN_PATHS = ("/login", "/api/login", "/api/idle")
+last_activity = time.time()  # the last request that was somebody doing something
+login_failures: list[float] = []
+
+
+def _session_key() -> bytes:
+    """Signs the cookies. Kept in the workspace so that a restart does not sign everyone
+    out; mixed with the password so that changing it does."""
+    f = WORK / "session.key"
+    if not f.exists():
+        WORK.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(os.urandom(32))
+    return hashlib.sha256(f.read_bytes() + PASSWORD.encode("utf-8")).digest()
+
+
+def new_session() -> str:
+    until = str(int(time.time() + SESSION_DAYS * 86400))
+    return f"{until}.{hmac.new(_session_key(), until.encode(), hashlib.sha256).hexdigest()}"
+
+
+def valid_session(token: str | None) -> bool:
+    until, _, sig = (token or "").partition(".")
+    if not until.isdigit() or int(until) < time.time():
+        return False
+    return hmac.compare_digest(sig, hmac.new(_session_key(), until.encode(), hashlib.sha256).hexdigest())
+
+
 @app.middleware("http")
-async def same_origin_only(request: Request, call_next):
+async def gate(request: Request, call_next):
     """Browsers send Origin on cross-site requests; a page from the internet must not be
-    able to add videos, change settings or open folder dialogs on this computer."""
+    able to add videos, change settings or open folder dialogs through this app. Hosted,
+    every request also needs a signed-in session."""
+    global last_activity
     origin = request.headers.get("origin")
     if origin and request.method in ("POST", "PUT", "DELETE"):
-        host = origin.split("//", 1)[-1].split(":", 1)[0]
-        if host not in ("127.0.0.1", "localhost", "[::1]"):
-            from fastapi.responses import JSONResponse
+        host = _hostname(origin)
+        ok = host == _hostname(request.headers.get("host", "")) if HOSTED else host in ("127.0.0.1", "localhost", "[::1]")
+        if not ok:
             return JSONResponse(status_code=403, content={"detail": "Requests from other sites are not accepted."})
+    path = request.url.path
+    if HOSTED and path not in OPEN_PATHS and not valid_session(request.cookies.get(COOKIE)):
+        if path.startswith("/api/"):
+            return JSONResponse(status_code=401, content={"detail": "Sign in first."})
+        return RedirectResponse("/login", status_code=303)
+    if path not in ("/api/state", "/api/idle"):  # the page's own polling is not activity
+        last_activity = time.time()
     return await call_next(request)
+
+
+LOGIN_PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zoom Child Crop</title>
+<style>
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #16181c; color: #e6e8eb; font: 14px system-ui, sans-serif; }
+form { width: min(320px, calc(100vw - 32px)); display: grid; gap: 12px; }
+h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
+input, button { font: inherit; padding: 9px 10px; border-radius: 6px; border: 1px solid #3a3f47; background: #0f1114; color: inherit; }
+button { background: #2f6feb; border-color: #2f6feb; color: #fff; cursor: pointer; }
+p { margin: 0; min-height: 1.3em; color: #ff8a80; }
+</style>
+<form id="f"><h1>Zoom Child Crop</h1>
+<label for="pw">Password</label><input type="password" id="pw" autocomplete="current-password" autofocus required>
+<button>Sign in</button><p id="e" role="alert"></p></form>
+<script>
+document.getElementById("f").onsubmit = async ev => {
+  ev.preventDefault();
+  const r = await fetch("/api/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({password: document.getElementById("pw").value})});
+  if (r.ok) location.href = "/"; else document.getElementById("e").textContent = (await r.json().catch(() => ({}))).detail || "Could not sign in.";
+};
+</script></html>"""
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page():
+    if not HOSTED:
+        return RedirectResponse("/", status_code=303)
+    return HTMLResponse(LOGIN_PAGE, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/login")
+async def login(request: Request):
+    if not HOSTED:
+        raise HTTPException(404)
+    now = time.time()
+    login_failures[:] = [t for t in login_failures if now - t < 600]
+    if len(login_failures) >= 20:  # guessing is slowed for everyone; people already signed in are not affected
+        raise HTTPException(429, "Too many wrong passwords. Try again in ten minutes.")
+    body = await request.json()
+    if not PASSWORD or not hmac.compare_digest(str(body.get("password", "")).encode("utf-8"), PASSWORD.encode("utf-8")):
+        login_failures.append(now)
+        await asyncio.sleep(1.0)
+        raise HTTPException(401, "Wrong password.")
+    resp = JSONResponse({"ok": True})
+    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    resp.set_cookie(COOKIE, new_session(), max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax", secure=https)
+    return resp
+
+
+@app.post("/api/logout")
+def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(COOKIE)
+    return resp
+
+
+@app.get("/api/idle")
+def idle():
+    """For a script on the server that switches the machine off when nobody uses it:
+    seconds since the last real request, and whether work is still running. No names."""
+    with lock:
+        busy = bool(proxy_state) or any(
+            j["status"] in ("queued", "analyzing", "rendering") or j.get("rendering") or j.get("rerender_queued")
+            for j in jobs.values())
+    return {"idle_s": int(time.time() - last_activity), "busy": busy}
 
 
 @app.exception_handler(Exception)
 async def unhandled(request: Request, exc: Exception):
     """A bug in a request handler: keep the traceback (workspace/server.errors.log) and
     tell the page what went wrong instead of a bare 500."""
-    from fastapi.responses import JSONResponse
     try:
         WORK.mkdir(parents=True, exist_ok=True)
         with open(WORK / "server.errors.log", "a", encoding="utf-8") as f:
@@ -543,6 +667,27 @@ def startup():
     load_state()
     for _ in range(N_WORKERS):
         threading.Thread(target=worker, daemon=True).start()
+    if HOSTED:
+        shutil.rmtree(EXPORTS, ignore_errors=True)  # downloads nobody fetched
+        if KEEP_DAYS > 0:
+            threading.Thread(target=expire_exported, daemon=True).start()
+
+
+def expire_exported():
+    """Hosted, ZC_KEEP_DAYS set: recordings do not stay on the server for good. A video
+    that was exported that long ago, and not touched since, is removed like a click on
+    Remove (the upload, the analysis and the preview; the downloaded files are the user's)."""
+    while True:
+        cutoff = time.time() - KEEP_DAYS * 86400
+        with lock:
+            old = [j["id"] for j in jobs.values() if j["status"] == "done" and (j.get("exported") or {}).get("rev") == j["rev"]
+                   and j["exported"]["time"] < cutoff and not j.get("rendering")]
+        for jid in old:
+            try:
+                delete_job(jid)
+            except Exception:
+                pass
+        time.sleep(3600)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -555,7 +700,7 @@ def index():
 def state():
     with lock:
         return {"jobs": [public(j) for j in sorted(jobs.values(), key=lambda j: j["created"])],
-                "settings": public_settings(), "now": time.time()}
+                "settings": public_settings(), "now": time.time(), "hosted": HOSTED}
 
 
 @app.put("/api/upload")
@@ -580,6 +725,8 @@ async def upload(request: Request, name: str, batch: str = ""):
 
 @app.post("/api/add_path")
 async def add_path(request: Request):
+    if HOSTED:
+        raise HTTPException(403, "Upload the videos: paths on the server are not available.")
     body = await request.json()
     p = Path(str(body.get("path", "")).strip().strip('"'))
     if not p.exists():
@@ -789,6 +936,8 @@ def summary_text(rows: list[tuple[dict, str]]) -> str:
 @app.post("/api/pick_folder")
 async def pick_folder(request: Request):
     """Show the system's folder dialog on this computer and return the chosen path."""
+    if HOSTED:
+        raise HTTPException(403, "Exports are downloaded.")
     body = await request.json()
     start = str(body.get("start") or "")
     if not Path(start).is_dir():
@@ -807,12 +956,17 @@ async def pick_folder(request: Request):
 
 @app.post("/api/export")
 async def export(request: Request):
-    """Copy finished results to a folder the user chose."""
+    """Copy finished results to a folder the user chose. Hosted: into one zip file that
+    the browser then downloads (GET /api/export/{token})."""
     body = await request.json()
-    raw = str(body.get("dest") or "").strip().strip('"')
-    if not raw or not Path(raw).is_absolute():
-        raise HTTPException(400, "Choose a folder to export to (a full path such as D:\\Study\\cropped).")
-    dest = Path(raw)
+    token = uuid.uuid4().hex
+    if HOSTED:
+        dest = EXPORTS / token
+    else:
+        raw = str(body.get("dest") or "").strip().strip('"')
+        if not raw or not Path(raw).is_absolute():
+            raise HTTPException(400, "Choose a folder to export to (a full path such as D:\\Study\\cropped).")
+        dest = Path(raw)
     want = body.get("include") or {}
     with lock:
         chosen = [jobs[i] for i in body.get("ids", []) if i in jobs and jobs[i]["status"] == "done"
@@ -881,6 +1035,16 @@ async def export(request: Request):
             # newline="": the csv module already wrote \r\n line ends
             with open(dest / "crop_summary.csv", "w", encoding="utf-8", newline="") as f:
                 f.write(summary_text(rows))
+        if HOSTED:
+            # stored, not deflated: the videos are compressed already
+            with zipfile.ZipFile(EXPORTS / f"{token}.zip", "w", zipfile.ZIP_STORED) as z:
+                for f in sorted(dest.rglob("*")):
+                    if f.is_file():
+                        z.write(f, f.relative_to(dest).as_posix())
+            shutil.rmtree(dest, ignore_errors=True)
+            for old in EXPORTS.glob("*.zip"):  # downloads that were never fetched
+                if time.time() - old.stat().st_mtime > 6 * 3600:
+                    old.unlink(missing_ok=True)
 
     try:
         await asyncio.to_thread(run)
@@ -890,16 +1054,30 @@ async def export(request: Request):
         for j in chosen:
             if j["id"] not in jobs:
                 continue
-            j["exported"] = {"dir": str(dest), "time": time.time(), "rev": j["rev"]}
+            j["exported"] = {"dir": "Downloaded" if HOSTED else str(dest), "time": time.time(), "rev": j["rev"]}
             save_job(j)
-        settings["export_dir"] = str(dest)
-        save_settings()
+        if not HOSTED:
+            settings["export_dir"] = str(dest)
+            save_settings()
+    if HOSTED:
+        return {"videos": len(chosen), "files": len(targets), "download": f"/api/export/{token}", "behind": behind}
     return {"videos": len(chosen), "files": len(targets), "dir": str(dest), "behind": behind}
+
+
+@app.get("/api/export/{token}")
+def export_download(token: str):
+    f = EXPORTS / f"{token}.zip"
+    if not HOSTED or not token.isalnum() or not f.exists():
+        raise HTTPException(404, "That download is no longer available. Export again.")
+    return FileResponse(f, media_type="application/zip",
+                        filename=f"zoomcrop_export_{time.strftime('%Y%m%d_%H%M', time.localtime(f.stat().st_mtime))}.zip")
 
 
 @app.post("/api/open_folder")
 async def open_folder(request: Request):
     """Open a folder in the file manager. Only folders this app exported to."""
+    if HOSTED:
+        raise HTTPException(403, "Exports are downloaded.")
     body = await request.json()
     p = Path(str(body.get("path") or ""))
     known = {settings.get("export_dir")} | {(j.get("exported") or {}).get("dir") for j in jobs.values()}

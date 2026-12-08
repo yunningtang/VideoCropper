@@ -1,0 +1,5 @@
+*
+!requirements.txt
+!run.py
+!zoomcrop
+zoomcrop/__pycache__

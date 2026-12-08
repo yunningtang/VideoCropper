@@ -3,7 +3,7 @@
 Cuts one participant's video tile (the child's) out of a Zoom screen recording and writes
 it as a fixed-size video. The tile is followed as it is resized, dragged around, or
 pushed partly off-screen. Everything runs on your own machine: no video, frame or face
-picture ever leaves it.
+picture ever leaves it (unless you choose to host it on a server, see below).
 
 ## Deploy
 
@@ -29,6 +29,15 @@ Options:
   The `workspace` folder, which holds every result, is kept.
 - `server.log` records when the server started, a heartbeat every minute, and why it
   stopped. A log that just stops means the process was killed from outside.
+
+## Hosting it for a lab
+
+The same app can run on one server (a rented cloud machine, a lab workstation) so that
+Mac and Windows users only need a browser: shared password, upload instead of local
+paths, export as a zip download. `docker compose up -d --build` after filling in
+`.env`; the steps, including Google Cloud and switching an idle machine off, are in
+[docs/hosting.md](docs/hosting.md). The recordings then live on that server, which
+your ethics approval has to allow.
 
 ## The screen
 
@@ -217,5 +226,6 @@ zoomcrop/proxy.py       small, seekable review copy of the recording
 zoomcrop/work.py        runs analysis and rendering in child processes
 zoomcrop/server.py      local web server
 zoomcrop/static/        the page
+Dockerfile, docker-compose.yml, deploy/   the hosted version (docs/hosting.md)
 workspace/              results, uploaded copies, settings (kept across updates)
 ```

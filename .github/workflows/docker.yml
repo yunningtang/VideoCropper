@@ -1,0 +1,26 @@
+# Builds the hosted image on Linux and checks that it starts and that the password gate works.
+name: hosted image
+on:
+  push:
+    paths: [Dockerfile, requirements.txt, run.py, "zoomcrop/**", .github/workflows/docker.yml]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t zoomcrop .
+      - name: start
+        run: |
+          docker run -d --name zc -p 8756:8756 -e ZC_PASSWORD=ci-test-password zoomcrop
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8756/api/idle && break; sleep 2; done
+      - name: gate
+        run: |
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8756/api/state)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"password":"wrong"}' http://127.0.0.1:8756/api/login)" = 401
+          curl -fsS -c cj -H 'Content-Type: application/json' -d '{"password":"ci-test-password"}' http://127.0.0.1:8756/api/login
+          curl -fsS -b cj http://127.0.0.1:8756/api/state | grep -q '"hosted":true'
+      - name: the analysis libraries load
+        run: docker exec zc python -c "import av, cv2, onnxruntime, rapidocr_onnxruntime; from zoomcrop import analyze, tiledet, render, proxy; print('ok')"
+      - if: failure()
+        run: docker logs zc

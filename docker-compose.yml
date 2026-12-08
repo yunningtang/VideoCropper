@@ -1,0 +1,31 @@
+# The hosted app behind HTTPS. Copy .env.example to .env, fill it in, then:
+#   docker compose up -d --build
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      ZC_PASSWORD: ${ZC_PASSWORD:?set ZC_PASSWORD in .env}
+      ZC_WORKERS: ${ZC_WORKERS:-2}
+      ZC_KEEP_DAYS: ${ZC_KEEP_DAYS:-0}
+    volumes:
+      - ./server-data:/data
+    ports:
+      - "127.0.0.1:8756:8756"   # this machine only (deploy/idle-shutdown.sh asks it); people come in through caddy
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      ZC_DOMAIN: ${ZC_DOMAIN:?set ZC_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
