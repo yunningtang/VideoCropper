@@ -399,9 +399,12 @@ const S = { jobs: [], settings: {}, sel: null, shown: "", uploads: [], picking: 
 const UNSAVED = "You have manual fixes that are not applied yet. They will be lost if you leave. Leave anyway?";
 const segClass = s => s.flags.includes("manual") && !s.review ? "manual" : s.status === "missing" ? "miss" : s.review ? "warn" : "ok";
 const isBusy = j => j.status === "analyzing" || j.status === "rendering";
+// spans the timeline is unsure of, plus what the audit of the finished crop found
+const toCheck = j => (j.summary?.review_n || 0) + (j.audit_n || 0);
 const GROUPS = {
   all: ["All", () => true],
   todo: ["Action", j => j.status === "choose" || j.status === "error" || (j.status === "done" && (j.summary?.visible_pct ?? 100) < 50)],
+  flagged: ["To check", j => j.status === "done" && !j.reviewed && (toCheck(j) > 0 || !!j.notice)],
   review: ["Review", j => j.status === "done" && !j.reviewed],
   ok: ["Confirmed", j => j.status === "done" && j.reviewed],
   out: ["Exported", j => j.status === "done" && exportState(j) === "current"],
@@ -419,7 +422,7 @@ function chip(j) {
     if (exportState(j) === "current") return ["Exported", "rev"];
     if (exportState(j) === "stale") return ["Changed since export", "flag"];
     if (j.notice && !j.reviewed) return ["Check who was cropped", "flag"];
-    return j.reviewed ? ["Confirmed", "rev"] : j.summary?.review_n ? [`${j.summary.review_n} to check`, "flag"] : ["Ready to review", "done"];
+    return j.reviewed ? ["Confirmed", "rev"] : toCheck(j) ? [`${toCheck(j)} to check`, "flag"] : ["Ready to review", "done"];
   }
   return {queued: ["Queued", "wait"], analyzing: ["Analyzing", "run"], rendering: ["Cropping", "run"], choose: ["Choose child", "ask"], error: ["Failed", "err"]}[j.status] || [j.status, "wait"];
 }
@@ -457,7 +460,7 @@ function renderList() {
   const rows = shown.map(j => {
     const [label, cls] = chip(j);
     let meta = "";
-    if (j.status === "done" && j.summary) meta = `${j.child_name || "manual area"} · ${j.summary.visible_pct}%${j.summary.review_n ? ` · ${j.summary.review_n} to check` : ""}${j.n_overrides ? ` · ${j.n_overrides} fix${j.n_overrides > 1 ? "es" : ""}` : ""}${j.outdated ? " · older analysis" : ""}`;
+    if (j.status === "done" && j.summary) meta = `${j.child_name || "manual area"} · ${j.summary.visible_pct}%${toCheck(j) ? ` · ${toCheck(j)} to check` : ""}${j.n_overrides ? ` · ${j.n_overrides} fix${j.n_overrides > 1 ? "es" : ""}` : ""}${j.outdated ? " · older analysis" : ""}`;
     else if (isBusy(j)) meta = `${(j.progress * 100).toFixed(0)}% · ${eta(j)}`;
     else if (j.status === "choose") meta = "Waiting for you to pick the child";
     else if (j.status === "error") meta = whyFailed(j.error);
@@ -926,6 +929,12 @@ async function showReview(j) {
       if (last && s.start - last.end < 0.3) { last.end = s.end; why.forEach(w => last.why.add(w)); if (c === "miss") last.c = "miss"; last.off = last.off || off; }
       else reviews.push({start: s.start, end: s.end, c, why: new Set(why), off});
     }
+    // what the audit of the finished crop found, unless it was accepted meanwhile
+    for (const a of R.d.audit || []) {
+      if (R.overrides.some(x => x.mode === "ok" && x.start <= a.start + 0.05 && x.end >= a.end - 0.05)) continue;
+      reviews.push({start: a.start, end: a.end, c: "warn", why: new Set([a.text]), off: false, audit: true});
+    }
+    reviews.sort((a, b) => a.start - b.start);
     R.reviews = reviews;
     const secs = reviews.reduce((a, r) => a + r.end - r.start, 0), sm = R.d.summary || {};
     renderPieces();
@@ -938,7 +947,7 @@ async function showReview(j) {
     for (const r of reviews) { const s = segs.find(s => s.start <= (r.start + r.end) / 2 && s.end > (r.start + r.end) / 2 && s.box) || segs.find(s => s.start >= r.start && s.start < r.end && s.box); r.box = s ? s.box : null; }
     $("#revlist").innerHTML = reviews.length ? `<div class="cards" id="reviews">${reviews.map((r, i) => `<div class="cardt ${r.c}" data-i="${i}">
         <canvas class="thumb" width="192" height="108" data-t="${((r.start + r.end) / 2).toFixed(3)}" data-box="${r.box ? r.box.join(",") : ""}" title="Click to jump there"></canvas>
-        <div class="cmeta"><span class="chip ${r.c === "miss" ? "err" : "flag"}">${r.c === "miss" ? "No child" : "Check"}</span><span>${fmt(r.start)} – ${fmt(r.end)} · ${(r.end - r.start).toFixed(1)}s</span></div>
+        <div class="cmeta"><span class="chip ${r.c === "miss" ? "err" : "flag"}">${r.c === "miss" ? "No child" : r.audit ? "Audit" : "Check"}</span><span>${fmt(r.start)} – ${fmt(r.end)} · ${(r.end - r.start).toFixed(1)}s</span></div>
         <div class="why" title="${esc([...r.why].join("; "))}">${esc([...r.why].join("; "))}</div>
         <div class="cbtn"><button data-ok="${i}" title="The crop is right here; stop flagging it">OK</button>${r.off ? `<button data-auto="${i}" title="Drop the hand-set box for this span and follow the window the analysis found">Use automatic</button>` : ""}<button class="primary" data-fix="${i}">Fix</button></div></div>`).join("")}</div>`
       : `<p class="none">Nothing to check. Scrub through once before confirming the video.</p>`;

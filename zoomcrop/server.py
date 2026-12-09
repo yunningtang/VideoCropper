@@ -720,6 +720,72 @@ def worker():
                 set_status(job, "error", error=f"{type(e).__name__}: {e}")
 
 
+# -- audit: every frame of a finished crop is looked at, in the background ---------------
+AUDIT_TEXT = {
+    "flash": "The picture jumps to something else for a moment",
+    "white": "The crop looks blank or shows a slide",
+    "black": "The crop is black here",
+    "adult": "The face in the crop looks like an experimenter's",
+    "off_tile": "The crop is not on the window found for the child",
+    "no_face": "No face in the crop for a long stretch",
+}
+AUDIT_NO_FACE_S = 20.0
+audits: dict[str, dict] = {}  # job id -> audit.json, as last read
+
+
+def audit_of(job: dict) -> list:
+    """What the audit found in the current preview file, minus what someone accepted:
+    [{"start", "end", "kind", "text"}, ...]. Empty while the audit has not caught up."""
+    a = audits.get(job["id"])
+    if a is None:
+        try:
+            a = read_json(JOBDIR / job["id"] / "audit.json")
+        except (OSError, ValueError):
+            a = {}
+        audits[job["id"]] = a
+    if job.get("status") != "done" or a.get("rev") is None or a.get("rev") != job.get("output_rev") or a.get("rev") != job.get("rev"):
+        return []
+    oks = [(o["start"], o["end"]) for o in job.get("overrides") or [] if o.get("mode") == "ok"]
+    out = []
+    for x in a.get("issues") or []:
+        if x["kind"] not in AUDIT_TEXT or (x["kind"] == "no_face" and x["end"] - x["start"] < AUDIT_NO_FACE_S):
+            continue
+        if any(s <= x["start"] + 0.05 and e >= x["end"] - 0.05 for s, e in oks):
+            continue
+        text = AUDIT_TEXT[x["kind"]] + (f" ({x['detail']})" if x["kind"] == "adult" else "")
+        if out and out[-1]["kind"] == x["kind"] and x["start"] - out[-1]["end"] < 1.0:
+            out[-1]["end"] = max(out[-1]["end"], x["end"])  # a burst is one thing to look at
+        else:
+            out.append({"start": x["start"], "end": max(x["end"], x["start"] + 0.1), "kind": x["kind"], "text": text})
+    return out
+
+
+def auditor():
+    """One finished video at a time, in a process of its own, whenever its preview file is new."""
+    from concurrent.futures import ProcessPoolExecutor
+    from . import audit
+    pool = ProcessPoolExecutor(1)
+    while True:
+        todo = None
+        for job in list(jobs.values()):
+            if job.get("status") != "done" or job.get("rendering") or job.get("rerender_queued")                     or job.get("output_rev") != job.get("rev") or not Path(job.get("output") or "").exists():
+                continue
+            if job["id"] not in audits:
+                audit_of(job)
+            if audits.get(job["id"], {}).get("rev") != job.get("output_rev"):
+                todo = job
+                break
+        if todo is None:
+            time.sleep(5)
+            continue
+        try:
+            audits[todo["id"]] = pool.submit(audit._one, todo["id"]).result()
+        except Exception:
+            traceback.print_exc()
+            pool = ProcessPoolExecutor(1)
+            audits[todo["id"]] = {"rev": todo.get("output_rev"), "issues": []}
+
+
 def public(job: dict, full: bool = False) -> dict:
     """What the page sees. The list polled every second carries the participants only
     for a video waiting for a choice (the picker needs them); the job detail has
@@ -730,6 +796,7 @@ def public(job: dict, full: bool = False) -> dict:
     out = {k: job.get(k) for k in keys}
     out["n_overrides"] = len(job.get("overrides") or [])
     out["outdated"] = outdated(job)
+    out["audit_n"] = len(audit_of(job))
     if full or job["status"] == "choose":
         out["participants"] = job.get("participants")
     return out
@@ -748,6 +815,7 @@ def startup():
     load_state()
     for _ in range(N_WORKERS):
         threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=auditor, daemon=True).start()
     if HOSTED:
         shutil.rmtree(EXPORTS, ignore_errors=True)  # downloads nobody fetched
         if KEEP_DAYS > 0:
@@ -832,6 +900,7 @@ def job_detail(jid: str):
     out["overrides"] = job["overrides"]
     out["src_exists"] = Path(job["src"]).exists()
     out["flag_text"] = timeline.FLAG_TEXT
+    out["audit"] = audit_of(job)
     out["notice_text"] = " ".join(timeline.NOTICE_TEXT.get(k, k) for k in (job.get("notice") or "").split())
     return out
 

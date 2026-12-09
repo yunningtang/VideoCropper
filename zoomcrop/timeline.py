@@ -17,7 +17,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 14       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 15       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 NEST_MIN = 3       # frames a window must have been measured before a smaller box inside it counts as a piece of it
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
@@ -426,6 +426,8 @@ def _settle(segs, tol):
 
 FLIP_MAX = 20.0  # s: a second reading of the same window can hold this long before the first one returns
 FLIP_IOU = 0.6   # two readings of one window overlap at least this much
+FLIP_BLINK = 1.0  # s: no window goes anywhere else and is back in its exact place this fast; whatever the
+                  # reading was (two windows taken for one, a piece of a slide), it was a misreading
 FLIP_BACK = SAME_IOU  # "came back to where it was": the box after is the window of the box before
 
 
@@ -447,7 +449,7 @@ def _unflip(segs):
             continue
         # the stretch of other readings after p, up to the first box back where p was
         j, span = i, 0.0
-        while j < len(segs) and segs[j]["box"] is not None and segs[j]["box"] != p["box"]                 and iou(p["box"], segs[j]["box"]) < FLIP_BACK and iou(p["box"], segs[j]["box"]) >= FLIP_IOU                 and total.get(tuple(segs[j]["box"]), 0.0) < total.get(tuple(p["box"]), 0.0)                 and span + segs[j]["end"] - segs[j]["start"] <= FLIP_MAX:
+        while j < len(segs) and segs[j]["box"] is not None and segs[j]["box"] != p["box"]                 and iou(p["box"], segs[j]["box"]) < FLIP_BACK and "manual" not in segs[j]["flags"] and (iou(p["box"], segs[j]["box"]) >= FLIP_IOU or span + segs[j]["end"] - segs[j]["start"] <= FLIP_BLINK)                 and total.get(tuple(segs[j]["box"]), 0.0) < total.get(tuple(p["box"]), 0.0)                 and span + segs[j]["end"] - segs[j]["start"] <= FLIP_MAX:
             span += segs[j]["end"] - segs[j]["start"]
             j += 1
         if j > i and j < len(segs) and segs[j]["box"] is not None and iou(p["box"], segs[j]["box"]) >= FLIP_BACK:
