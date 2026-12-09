@@ -335,6 +335,9 @@ kbd { font: inherit; font-size: 10.5px; border: 1px solid var(--line2); border-r
     <label class="mode"><input type="checkbox" id="sOldAll"> Include videos already confirmed</label>
     <button id="sOldGo">Re-analyze them</button>
   </div>
+  <label>Experimenter list on another computer</label>
+  <p class="tip">The names above and the experimenters remembered by face can be saved to a file and added on another computer or on the shared site, so videos there stop asking who the child is. No child's face is ever in the file.</p>
+  <div class="dirrow"><button id="sExpOut">Export list…</button><button id="sExpIn">Import list…</button><input type="file" id="sExpFile" accept=".json,application/json" hidden></div>
   <div class="actions"><button id="sCancel">Cancel</button><button class="primary" id="sSave">Save</button></div>
 </dialog>
 <dialog id="export" aria-labelledby="eTitle">
@@ -1712,6 +1715,15 @@ $("#sOldGo").onclick = () => busy($("#sOldGo"), async () => {
   $("#settings").close(); toast(`${plural(r.queued, "video")} queued for a new analysis.`); await poll();
 });
 $("#sCancel").onclick = () => $("#settings").close();
+$("#sExpOut").onclick = () => { const a = document.createElement("a"); a.href = "/api/experimenters/export"; a.download = "zoomcrop_experimenters.json"; a.click(); };
+$("#sExpIn").onclick = () => $("#sExpFile").click();
+$("#sExpFile").onchange = e => busy($("#sExpIn"), async () => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  let data; try { data = JSON.parse(await f.text()); } catch { return toast("That file could not be read as an experimenter list.", true); }
+  const r = await api("/api/experimenters/import", {json: data});
+  $("#settings").close(); await poll();
+  toast(`Experimenter list added: ${plural(r.names, "new name")}, ${plural(r.faces, "new face")}. ${r.settled ? `${plural(r.settled, "waiting video")} now ${r.settled === 1 ? "knows" : "know"} who the child is.` : "No waiting video changed."}`);
+});
 $("#sSave").onclick = () => busy($("#sSave"), async () => {
   await api("/api/settings", {json: {experimenters: $("#sExp").value.split(/[,\uFF0C]/), out_height: +$("#sH").value}});
   $("#settings").close(); toast("Saved. The output size applies to videos processed from now on."); await poll(); S.shown = ""; refreshMain();

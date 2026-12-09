@@ -7,7 +7,9 @@ What changes compared with running it locally:
 
 - **Sign-in.** Everybody uses one shared password. Everyone who signs in sees the same
   list of videos, the same experimenter list and the same remembered faces. It is a
-  tool for one lab, not a public service.
+  tool for one lab, not a public service. A new site knows no experimenter: bring the
+  list from a computer that does (Settings, "Export list" there, "Import list" here),
+  or every video with two people will ask who the child is.
 - **Videos come in by upload.** The "local path" box is gone; drop files or a folder on
   the page. A folder's name still becomes the batch.
 - **Export is a download.** Export… builds one zip file (with a subfolder per batch if

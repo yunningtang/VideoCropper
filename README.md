@@ -95,6 +95,9 @@ timeline zoom on the left; confirmed and exported counts on the right.
    is stored, never a picture). From then on videos with the same experimenter run on
    their own. When only one person is found and nobody was recognised as an
    experimenter, the video is still cropped but marked "Check who was cropped".
+   The experimenter list (names and remembered faces, never a child's) moves to another
+   computer or to the shared site with Settings, "Export list" and "Import list"; videos
+   waiting there to be told who the child is are settled as soon as it is imported.
 4. Review. Open a video from the Review filter, play it or scrub the timeline, and go
    through the spans to check with N and P. The red box on the original and the crop
    on the right show the same frame.

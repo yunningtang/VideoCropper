@@ -1477,6 +1477,56 @@ def output(jid: str):
     return FileResponse(job["output"], headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/experimenters/export")
+def export_experimenters():
+    """The experimenter list, names and remembered faces, as a file for another installation.
+    Nothing about any child is in it: only experimenters' faces are ever remembered."""
+    with lock:
+        data = {"zoomcrop_experimenters": 1, "experimenters": list(settings["experimenters"]),
+                "known_faces": settings["known_faces"]}
+    return JSONResponse(data, headers={"Content-Disposition": 'attachment; filename="zoomcrop_experimenters.json"'})
+
+
+@app.post("/api/experimenters/import")
+async def import_experimenters(request: Request):
+    """Add another installation's experimenter list to this one (nothing is removed), then
+    settle the videos that were waiting to be told who the child is."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict) or "zoomcrop_experimenters" not in body:
+        raise HTTPException(400, "This is not an experimenter list exported from Zoom Child Crop.")
+    names = faces = settled = 0
+    with lock:
+        for n in body.get("experimenters") or []:
+            n = str(n).strip()[:80]
+            if n and not any(names_match(n, e) for e in settings["experimenters"]):
+                settings["experimenters"].append(n)
+                names += 1
+        for e in (body.get("known_faces") or [])[:200]:
+            try:
+                name, model = str(e["name"]).strip()[:80], str(e["model"])
+                vectors = [[float(x) for x in v] for v in e["vectors"][:FACES_PER_PERSON] if 16 <= len(v) <= 2048]
+            except Exception:
+                continue
+            if not name or not vectors:
+                continue
+            new = not any(names_match(k["name"], name) and k.get("model") == model for k in settings["known_faces"])
+            if model == FaceReader.MODEL:
+                remember_face(name, vectors)
+            elif new:  # described by another version of the face reader: kept, unused until that one is back
+                settings["known_faces"].append({"name": name, "model": model, "vectors": vectors})
+            faces += new
+        save_settings()
+        for job in jobs.values():
+            if job["status"] == "choose":
+                apply_known_faces(job)
+                settled += bool(settle(job))
+                save_job(job)
+    return {"names": names, "faces": faces, "settled": settled}
+
+
 @app.post("/api/settings")
 async def update_settings(request: Request):
     body = await request.json()
