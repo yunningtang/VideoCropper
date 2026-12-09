@@ -139,8 +139,8 @@ timeline zoom on the left; confirmed and exported counts on the right.
    replaced without asking. Videos whose preview is still re-rendering are listed, and
    can be exported once it is done.
 
-Keyboard shortcuts in the editor: Space play/pause, ← → one second (Shift: five),
-`,` `.` one frame, P / N previous / next span to check, I / O mark a span, Esc clear
+Keyboard shortcuts in the editor: Space play/pause, ← → one frame (Shift: one second;
+`,` `.` also step a frame), P / N previous / next span to check, I / O mark a span, Esc clear
 it, Ctrl+Z / Ctrl+Y undo / redo, + / - timeline zoom.
 
 Closing the console and starting again later loses nothing that was saved: queued

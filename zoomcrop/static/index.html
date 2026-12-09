@@ -696,7 +696,7 @@ async function showReview(j) {
       </div>
       <div class="ed-bar">
         <button id="play" class="primary" title="Space">Play</button>
-        <button id="stepB" class="ghost" title="One frame back (,)">&#9664;|</button><button id="stepF" class="ghost" title="One frame forward (.)">|&#9654;</button>
+        <button id="stepB" class="ghost" title="One frame back (left arrow)">&#9664;|</button><button id="stepF" class="ghost" title="One frame forward (right arrow)">|&#9654;</button>
         <span class="time"><span id="cur">0:00.0</span> / ${fmt(total)}</span>
         <select id="rate" title="Speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
         <span class="sep"></span>
@@ -762,7 +762,7 @@ async function showReview(j) {
             <button id="fAdd">Use this box for the span</button></div>
           <p class="ferr" id="fErr" role="alert"></p></details>
         <ul class="ovs" id="ovs"></ul></section>
-      <p class="keys"><kbd>Space</kbd> play <kbd>←</kbd><kbd>→</kbd> 1 s <kbd>,</kbd><kbd>.</kbd> frame <kbd>P</kbd><kbd>N</kbd> spans <kbd>I</kbd><kbd>O</kbd> mark span <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo <kbd>+</kbd><kbd>-</kbd> zoom <kbd>S</kbd> split <kbd>M</kbd> merge <kbd>Ctrl</kbd>+<kbd>A</kbd> all pieces <kbd>Alt</kbd>+<kbd>arrows</kbd> nudge box <kbd>Ctrl</kbd>+<kbd>C</kbd><kbd>V</kbd> copy, paste box</p>
+      <p class="keys"><kbd>Space</kbd> play <kbd>←</kbd><kbd>→</kbd> one frame <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> 1 s <kbd>P</kbd><kbd>N</kbd> spans <kbd>I</kbd><kbd>O</kbd> mark span <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo <kbd>+</kbd><kbd>-</kbd> zoom <kbd>S</kbd> split <kbd>M</kbd> merge <kbd>Ctrl</kbd>+<kbd>A</kbd> all pieces <kbd>Alt</kbd>+<kbd>arrows</kbd> nudge box <kbd>Ctrl</kbd>+<kbd>C</kbd><kbd>V</kbd> copy, paste box</p>
     </aside></div>`;
 
   const vsrc = $("#vsrc"), vout = $("#vout"), ctx = vout.getContext("2d"), box = $("#box"), tl = $("#tl"), stripEl = $("#strip");
@@ -1593,8 +1593,8 @@ async function showReview(j) {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === "z" || k === "y") && !/INPUT|SELECT|TEXTAREA/.test(tag)) { e.preventDefault(); if (k === "z" && e.shiftKey || k === "y") redo(); else undo(); return; }
     if (/INPUT|SELECT|TEXTAREA/.test(tag) || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.code === "Space") { if (tag === "BUTTON" || tag === "A") return; e.preventDefault(); toggle(); }
-    else if (e.key === "ArrowLeft") { e.preventDefault(); seek(cur() - (e.shiftKey ? 5 : 1)); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); seek(cur() + (e.shiftKey ? 5 : 1)); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); if (!e.shiftKey) vsrc.pause(); seek(cur() - (e.shiftKey ? 1 : stepF)); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); if (!e.shiftKey) vsrc.pause(); seek(cur() + (e.shiftKey ? 1 : stepF)); }
     else if (e.key === ",") { vsrc.pause(); seek(cur() - stepF); }
     else if (e.key === ".") { vsrc.pause(); seek(cur() + stepF); }
     else if (k === "n") jump(1);
