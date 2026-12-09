@@ -17,7 +17,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 12       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 13       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 NEST_MIN = 3       # frames a window must have been measured before a smaller box inside it counts as a piece of it
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
@@ -323,7 +323,7 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
             s["cut"] = p.get("cut")
             s["flags"] = {"steadied"}
 
-    segs = _merge(_settle(segs, 2 * tol))
+    segs = _merge(_unflip(_settle(segs, 2 * tol)))
     for s in segs:
         if s["box"] is not None:
             s["box"] = _fit_aspect(s["box"])
@@ -422,6 +422,42 @@ def _settle(segs, tol):
             s["box"] = box
         i = j
     return _merge(segs)
+
+
+FLIP_MAX = 20.0  # s: a second reading of the same window can hold this long before the first one returns
+FLIP_IOU = 0.6   # two readings of one window overlap at least this much
+FLIP_BACK = 0.97  # "came back to where it was"
+
+
+def _unflip(segs):
+    """A window read two ways (on some frames an edge inside the picture is taken for the
+    border) shows as a box that changes to an overlapping one and then comes back exactly
+    to where it was. The window never moved, and the output must not jump in and out with
+    the readings: of the two, the one that holds the screen for less time over the whole
+    video gives way to the other."""
+    total: dict = {}
+    for s in segs:
+        if s["box"] is not None:
+            total[tuple(s["box"])] = total.get(tuple(s["box"]), 0.0) + s["end"] - s["start"]
+    i = 1
+    while i < len(segs) - 1:
+        p = segs[i - 1]
+        if p["box"] is None:
+            i += 1
+            continue
+        # the stretch of other readings after p, up to the first box back where p was
+        j, span = i, 0.0
+        while j < len(segs) and segs[j]["box"] is not None and segs[j]["box"] != p["box"]                 and iou(p["box"], segs[j]["box"]) < FLIP_BACK and iou(p["box"], segs[j]["box"]) >= FLIP_IOU                 and total.get(tuple(segs[j]["box"]), 0.0) < total.get(tuple(p["box"]), 0.0)                 and span + segs[j]["end"] - segs[j]["start"] <= FLIP_MAX:
+            span += segs[j]["end"] - segs[j]["start"]
+            j += 1
+        if j > i and j < len(segs) and segs[j]["box"] is not None and iou(p["box"], segs[j]["box"]) >= FLIP_BACK:
+            for s in segs[i:j]:
+                s["box"] = list(p["box"])
+                s["cut"] = p.get("cut")
+            i = j
+        else:
+            i += 1
+    return segs
 
 
 def _merge(segs):
