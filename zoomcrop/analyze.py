@@ -70,7 +70,6 @@ UNDER_SHARE = 0.3    # share of a box's frames with a labelled window on it that
 MODELS = Path(__file__).resolve().parent / "models"
 OCR_PER_FRAME = 6    # at most this many label reads per analysed frame
 UNSETTLED_S = 2.0    # s after a layout change during which any box on the move is followed frame by frame
-REFINE_MAX = 6       # frames looked at between two samples while a window is being dragged
 MAX_TILES = 24       # candidate boxes kept per frame (busy slides yield dozens of useless ones)
 OCR_MIN_W = 0.1      # a box narrower than this share of the frame is not a video tile worth reading
 MIN_SHARE = 0.03     # a person must be on screen this share of the video to be listed
@@ -779,13 +778,10 @@ class Analyzer:
             elif not self._changed(o, b, unsettled):
                 hi = mid
             else:
-                # a window being dragged: follow it at a few points in between rather
-                # than every frame (busy slides make each frame expensive)
-                step = max(1, -(-len(pending) // REFINE_MAX))
+                # a window being dragged is somewhere else on every frame: follow it on
+                # each one, or the frames in between are cropped where it no longer is
                 prev = a
                 for i, (t, fr) in enumerate(pending):
-                    if i % step and i not in done:
-                        continue
                     if i not in done:
                         done[i] = self._frame(fr, t, prev, track=False)
                     prev = done[i]

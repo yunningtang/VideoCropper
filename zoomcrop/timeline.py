@@ -17,7 +17,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 13       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 14       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 NEST_MIN = 3       # frames a window must have been measured before a smaller box inside it counts as a piece of it
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
@@ -426,7 +426,7 @@ def _settle(segs, tol):
 
 FLIP_MAX = 20.0  # s: a second reading of the same window can hold this long before the first one returns
 FLIP_IOU = 0.6   # two readings of one window overlap at least this much
-FLIP_BACK = 0.97  # "came back to where it was"
+FLIP_BACK = SAME_IOU  # "came back to where it was": the box after is the window of the box before
 
 
 def _unflip(segs):
