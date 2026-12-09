@@ -730,6 +730,7 @@ AUDIT_TEXT = {
     "no_face": "No face in the crop for a long stretch",
 }
 AUDIT_NO_FACE_S = 20.0
+from .audit import VERSION as AUDIT_VERSION  # noqa: E402
 audits: dict[str, dict] = {}  # job id -> audit.json, as last read
 
 
@@ -743,7 +744,7 @@ def audit_of(job: dict) -> list:
         except (OSError, ValueError):
             a = {}
         audits[job["id"]] = a
-    if job.get("status") != "done" or a.get("rev") is None or a.get("rev") != job.get("output_rev") or a.get("rev") != job.get("rev"):
+    if job.get("status") != "done" or a.get("rev") is None or a.get("v") != AUDIT_VERSION or a.get("rev") != job.get("output_rev") or a.get("rev") != job.get("rev"):
         return []
     oks = [(o["start"], o["end"]) for o in job.get("overrides") or [] if o.get("mode") == "ok"]
     out = []
@@ -772,7 +773,7 @@ def auditor():
                 continue
             if job["id"] not in audits:
                 audit_of(job)
-            if audits.get(job["id"], {}).get("rev") != job.get("output_rev"):
+            if audits.get(job["id"], {}).get("rev") != job.get("output_rev") or audits[job["id"]].get("v") != AUDIT_VERSION:
                 todo = job
                 break
         if todo is None:
@@ -783,7 +784,7 @@ def auditor():
         except Exception:
             traceback.print_exc()
             pool = ProcessPoolExecutor(1)
-            audits[todo["id"]] = {"rev": todo.get("output_rev"), "issues": []}
+            audits[todo["id"]] = {"rev": todo.get("output_rev"), "v": AUDIT_VERSION, "issues": []}
 
 
 def public(job: dict, full: bool = False) -> dict:

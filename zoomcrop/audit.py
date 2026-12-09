@@ -35,7 +35,10 @@ FLASH_BACK = 0.45     # ... and how close (as a share of that) the picture after
 FLASH_MAX_S = 1.5
 FACE_EVERY_S = 1.0
 NO_FACE_S = 8.0
-ADULT_VOTES = 3
+ADULT_SHARE = 0.6     # of the faces seen; a child is often taken for some adult on a few small, soft frames
+NEAR_MOVE_S = 0.6     # a flash this close to a change of the crop box is the crop being in the wrong place
+OFF_TILE_S = 2.0
+VERSION = 2           # bumped when what is looked for changes: every video is audited again
 
 
 def _runs(flags, times, min_s=0.0):
@@ -108,6 +111,14 @@ def audit(jid: str) -> dict:
     def seg_at(t):
         return next((s for s in segs if s["start"] <= t < s["end"]), None)
 
+    # moments at which the crop box changes. A child who moves, or holds something up to
+    # the camera, also makes the picture jump; the crop is only at fault around these
+    moves = [b["start"] for a, b in zip(segs, segs[1:]) if a.get("box") != b.get("box")]
+    moves += [t for s in segs for t, _ in (s.get("path") or [])]
+
+    def near_move(a, b):
+        return any(a - NEAR_MOVE_S <= m <= b + NEAR_MOVE_S for m in moves)
+
     # black / gap
     dark = (mean < 24) & (std < 5)
     for a, b in _runs(dark, times, 0.1):
@@ -116,6 +127,8 @@ def audit(jid: str) -> dict:
         issues.append({"kind": kind, "start": a, "end": b, "detail": ",".join((s or {}).get("flags") or [])})
     # white
     for a, b in _runs((bright >= 0.6) & ~dark, times, 0.1):
+        if b - a < 1.0 and not near_move(a, b):
+            continue
         issues.append({"kind": "white", "start": a, "end": b, "detail": f"{b - a:.1f}s mostly blank"})
 
     # flash: frames i..j-1 unlike frame i-1, frame j like frame i-1 again
@@ -136,15 +149,16 @@ def audit(jid: str) -> dict:
         if hit is None:
             i += 1
             continue
-        issues.append({"kind": "flash", "start": round(times[i], 3), "end": round(times[hit], 3),
-                       "detail": f"{hit - i} frame(s) of another picture"})
+        if near_move(times[i], times[hit]):
+            issues.append({"kind": "flash", "start": round(times[i], 3), "end": round(times[hit], 3),
+                           "detail": f"{hit - i} frame(s) of another picture"})
         i = hit + 1
 
     # faces
     for a, b in _runs([not f for f in face_ok], face_t, NO_FACE_S):
         issues.append({"kind": "no_face", "start": a, "end": b, "detail": f"{b - a:.0f}s"})
     for name, ts in adult.items():
-        if len(ts) >= ADULT_VOTES:
+        if len(ts) >= max(5, ADULT_SHARE * sum(face_ok)):
             issues.append({"kind": "adult", "start": ts[0], "end": ts[-1],
                            "detail": f"{name}: {len(ts)} of {sum(face_ok)} faces"})
 
@@ -160,11 +174,11 @@ def audit(jid: str) -> dict:
         st.append(smp["t"])
         off.append(bool(mine) and s is not None and bool(s.get("box")) and "manual" not in (s.get("flags") or [])
                    and max(_iou(s["box"], m) for m in mine) < 0.5)
-    for a, b in _runs(off, st, 0.0):
+    for a, b in _runs(off, st, OFF_TILE_S):
         issues.append({"kind": "off_tile", "start": a, "end": b, "detail": "crop is not on the child's window"})
 
     issues.sort(key=lambda x: x["start"])
-    return {"id": jid, "name": job["name"], "rev": job.get("output_rev"), "frames": n, "duration": round(times[-1], 2),
+    return {"id": jid, "name": job["name"], "rev": job.get("output_rev"), "v": VERSION, "frames": n, "duration": round(times[-1], 2),
             "face_share": round(sum(face_ok) / max(1, len(face_ok)), 3), "issues": issues}
 
 
@@ -204,7 +218,8 @@ def main(argv):
                 continue
         else:
             try:
-                if json.loads((f.parent / "audit.json").read_text(encoding="utf-8")).get("rev") == job.get("output_rev"):
+                done = json.loads((f.parent / "audit.json").read_text(encoding="utf-8"))
+                if done.get("rev") == job.get("output_rev") and done.get("v") == VERSION:
                     continue
             except (OSError, ValueError):
                 pass
