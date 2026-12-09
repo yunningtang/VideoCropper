@@ -17,7 +17,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 15       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 16       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 NEST_MIN = 3       # frames a window must have been measured before a smaller box inside it counts as a piece of it
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
@@ -48,6 +48,7 @@ FLAG_TEXT = {
     "steadied": "Jumped elsewhere for a moment and came straight back; the surrounding box is kept",
     "manual": "Set by hand",
     "offwindow": "Set by hand, but the box does not line up with the window found here",
+    "across": "Window not read while it was dragged; the crop goes straight from where it was to where it is next",
     "moving": "Window on the move; the crop follows it frame by frame",
     "checked": "Looked at and accepted",
 }
@@ -323,6 +324,7 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
             s["cut"] = p.get("cut")
             s["flags"] = {"steadied"}
 
+    segs = _across(segs, tol)
     segs = _merge(_unflip(_settle(segs, 2 * tol)))
     for s in segs:
         if s["box"] is not None:
@@ -422,6 +424,38 @@ def _settle(segs, tol):
             s["box"] = box
         i = j
     return _merge(segs)
+
+
+ACROSS_MAX = 0.8  # s: a window on the move can go unread this long and still be followed across the gap
+ACROSS_STEP = 1 / 30
+DOUBT = {"inferred", "filled", "held", "anchored", "other", "unsure"}
+
+
+def _across(segs, tol):
+    """A window being dragged fast is a blur the finder does not read for a few frames. It
+    was at one place before and is at another after, the same size: it went from the one
+    to the other, and so does the crop. Whatever was guessed for those frames (the box
+    left behind, some other rectangle on the slide) is not where the window was."""
+    out, i = [], 0
+    while i < len(segs):
+        p = out[-1] if out else None
+        j, span = i, 0.0
+        while p is not None and p["box"] is not None and j < len(segs) and "manual" not in segs[j]["flags"]                 and (segs[j]["box"] is None or (set(segs[j]["flags"]) & DOUBT and iou(p["box"], segs[j]["box"]) < 0.5))                 and span + segs[j]["end"] - segs[j]["start"] <= ACROSS_MAX:
+            span += segs[j]["end"] - segs[j]["start"]
+            j += 1
+        n = segs[j] if i < j < len(segs) else None
+        if n is None or n["box"] is None or set(n["flags"]) & (DOUBT | {"manual"}) or set(p["flags"]) & (DOUBT | {"manual"})                 or not _sized_like(n["box"], [p["box"]]) or not tol < _shift(p["box"], n["box"])                 or any(q["box"] is not None and iou(n["box"], q["box"]) >= 0.5 for q in segs[i:j]):
+            out.append(segs[i])
+            i += 1
+            continue
+        t0, t1 = segs[i]["start"], segs[j - 1]["end"]
+        k = max(1, int(round((t1 - t0) / ACROSS_STEP)))
+        for q in range(k):
+            f = (q + 1) / (k + 1)
+            out.append(dict(p, start=t0 + (t1 - t0) * q / k, end=t0 + (t1 - t0) * (q + 1) / k, flags={"across"},
+                            box=[int(round(a + (b - a) * f)) for a, b in zip(p["box"], n["box"])]))
+        i = j
+    return out
 
 
 FLIP_MAX = 20.0  # s: a second reading of the same window can hold this long before the first one returns
