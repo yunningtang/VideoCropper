@@ -17,8 +17,9 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 10       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 11       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
+NEST_MIN = 3       # frames a window must have been measured before a smaller box inside it counts as a piece of it
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
 
 
@@ -89,8 +90,11 @@ def decide(participants: list[dict], experimenters: list[str], child_hint: str =
     # And once faces were seen at all, a face-less "person" of any length is slide
     # content that moves (animations, a video on the slide): it is still offered on the
     # picker, but it does not count as a third person that forces the question.
+    # A window Zoom wrote a name on is a participant's whether or not a face was ever
+    # made out in it (a child sitting far back, looking down): it counts.
     any_face = any(p.get("face") for p in participants)
-    major = [p for p in rest if (p.get("share", 1.0) >= MIN_AUTO_SHARE or p.get("face")) and (p.get("face") or not any_face)]
+    real = lambda p: p.get("face") or not p.get("anon")  # noqa: E731
+    major = [p for p in rest if (p.get("share", 1.0) >= MIN_AUTO_SHARE or p.get("face")) and (real(p) or not any_face)]
     if len(major) != 1:
         return {"pid": None, "notice": ""}
     notice = []
@@ -153,6 +157,7 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
     prev_box = None
     prev_t = -1e9
     prev_score = 0.0
+    prev_n = 0  # frames in a row that measured prev_box itself
     prev_others: list = []  # the other people's boxes when the child's box was last known
     for s in analysis["samples"]:
         mine = [t for t in s["tiles"] if t["pid"] == pid]
@@ -217,9 +222,15 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
             # inside the picture taken for the border): keep the window
             # ... unless the smaller box is clearly the better-backed one: then the bigger
             # box was the mistake (a 16:9 rectangle built on the screen edge around the tile)
-            if prev_box is not None and t["src"] != "label" and _nested(box, prev_box) and t["score"] < prev_score + 0.1:
+            # ... and only a window that was itself seen more than in passing can keep its
+            # place: one mis-measured frame (two tiles taken for one, a rectangle around the
+            # tile) must not hold every right measurement after it. A bigger box lying over
+            # another person's tile, or unlike the other tiles when the smaller one is like
+            # them, was that mistake.
+            if prev_box is not None and t["src"] != "label" and _nested(box, prev_box) and t["score"] < prev_score + 0.1                     and prev_n >= NEST_MIN and not overlaps_peer(prev_box)                     and not (_sized_like(box, peers) and not _sized_like(prev_box, peers)):
                 box = prev_box
             else:
+                prev_n = prev_n + 1 if prev_box is not None and iou(box, prev_box) >= SAME_IOU else 1
                 prev_score = t["score"]
             prev_box, prev_t = box, s["t"]
             if exp_boxes:
