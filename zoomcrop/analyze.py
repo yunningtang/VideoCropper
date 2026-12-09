@@ -69,6 +69,7 @@ UNDER_TILE = 0.15    # overlap (share of the smaller box) at which a labelled wi
 UNDER_SHARE = 0.3    # share of a box's frames with a labelled window on it that makes it screen content
 MODELS = Path(__file__).resolve().parent / "models"
 OCR_PER_FRAME = 6    # at most this many label reads per analysed frame
+UNSETTLED_S = 2.0    # s after a layout change during which any box on the move is followed frame by frame
 REFINE_MAX = 6       # frames looked at between two samples while a window is being dragged
 MAX_TILES = 24       # candidate boxes kept per frame (busy slides yield dozens of useless ones)
 OCR_MIN_W = 0.1      # a box narrower than this share of the frame is not a video tile worth reading
@@ -730,9 +731,24 @@ class Analyzer:
         if ok:
             self.best_crop[key] = (area, buf.tobytes())
 
-    def _changed(self, a: list[Obs], b: list[Obs]) -> bool:
+    def _moved(self, a: list[Obs], b: list[Obs]) -> bool:
+        """Do the two frames show boxes at different places? Asked only while a layout
+        change is under way: a window that has just jumped is on a new track, too young
+        to count in _changed, and its next jump would go unnoticed between two samples."""
+        def windows(obs):
+            return [o for o in obs if (o.box[2] - o.box[0]) * (o.box[3] - o.box[1]) < 0.7 * self.frame_area]
+
+        def there(o, others):
+            slack = max(self.tol, int(0.08 * (o.box[2] - o.box[0])))
+            return any(_same_box(o.box, q.box, slack) for q in others)
+        wa, wb = windows(a), windows(b)
+        return any(not there(o, wb) for o in wa) or any(not there(o, wa) for o in wb)
+
+    def _changed(self, a: list[Obs], b: list[Obs], unsettled: bool = False) -> bool:
         """Did the layout change between these two frames? A window appeared or vanished,
         someone else's name is on it, or it moved by more than measurement jitter."""
+        if unsettled and self._moved(a, b):
+            return True
         ra, rb = self._relevant(a), self._relevant(b)
         if {o.tid for o in ra} != {o.tid for o in rb}:
             return True
@@ -746,7 +762,7 @@ class Analyzer:
                 return True
         return False
 
-    def _refine(self, pending, a: list[Obs], b: list[Obs]):
+    def _refine(self, pending, a: list[Obs], b: list[Obs], unsettled: bool = False):
         """The layout changed between two samples: find the exact frame.
 
         Binary search works for an instant switch. If a frame in between matches
@@ -758,9 +774,9 @@ class Analyzer:
             mid = (lo + hi) // 2
             t, fr = pending[mid]
             o = done[mid] = self._frame(fr, t, a, track=False)
-            if not self._changed(a, o):
+            if not self._changed(a, o, unsettled):
                 lo = mid + 1
-            elif not self._changed(o, b):
+            elif not self._changed(o, b, unsettled):
                 hi = mid
             else:
                 # a window being dragged: follow it at a few points in between rather
@@ -810,6 +826,7 @@ class Analyzer:
             pending: list[tuple[float, av.VideoFrame]] = []
             next_t = None
             last_t = 0.0
+            changed_t = -1e9  # when the layout last changed
             n = 0
             for frame in container.decode(vs):
                 t = frame.time if frame.time is not None else n / fps
@@ -828,6 +845,11 @@ class Analyzer:
                 obs = self._frame(frame, t, prev)
                 if samples and pending and self._changed(prev, obs):
                     samples.extend(self._refine(pending, prev, obs))
+                    changed_t = t
+                elif samples and pending and t - changed_t <= UNSETTLED_S and self._moved(prev, obs):
+                    # the layout changed a moment ago and the boxes are still on the move
+                    # (Zoom rearranging the windows in steps): find these frames too
+                    samples.extend(self._refine(pending, prev, obs, unsettled=True))
                 if prev and {o.tid for o in self._relevant(obs)} != {o.tid for o in self._relevant(prev)}:
                     self.acc = None  # new layout: start the average afresh
                 samples.append((t, obs))

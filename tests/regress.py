@@ -10,6 +10,7 @@ child's timeline is right at a moment when its box has IoU >= 0.6 with the truth
 """
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -22,6 +23,18 @@ from zoomcrop import timeline  # noqa: E402
 from zoomcrop.detect import find_tiles, iou  # noqa: E402
 
 TRUTH = json.load(open(ROOT / "tests" / "truth.json"))
+# On another machine (the hosted server): ZC_REGRESS_DIR is a folder holding the videos
+# under any prefix (uploads are stored as <hash>_<name>); videos not found there are skipped.
+if os.environ.get("ZC_REGRESS_DIR"):
+    _found = {}
+    for _vid, _f in TRUTH["files"].items():
+        _name = Path(_f.replace("\\", "/")).name.split("_", 1)[-1] if "uploads" in _f else Path(_f).name
+        _hit = sorted(Path(os.environ["ZC_REGRESS_DIR"]).glob("*" + _name))
+        if _hit:
+            _found[_vid] = str(_hit[0])
+    TRUTH["files"] = _found
+    TRUTH["videos"] = {k: v for k, v in TRUTH["videos"].items() if k in _found}
+    print("videos here:", sorted(_found))
 CACHE = ROOT / "tests" / ".cache"
 
 
