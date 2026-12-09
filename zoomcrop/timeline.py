@@ -17,7 +17,7 @@ from .detect import iou
 
 GROUP_TOL = 5      # px at 1080p: box jitter below this is the same layout
 SAME_IOU = 0.85    # ... or boxes overlapping this much: two measurements of one window (loose model box, snapped edges)
-VERSION = 11       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
+VERSION = 12       # bumped when the rules here change: finished videos get their timeline rebuilt at start-up
 GLIDE_STEP = 1.0   # s: a segment shorter than this whose window moved on by the next one is a step of a drag
 NEST_MIN = 3       # frames a window must have been measured before a smaller box inside it counts as a piece of it
 SWAP_MAX = 1.0     # s: the box jumps elsewhere for at most this long and comes back: a momentary mix-up, steadied
@@ -184,6 +184,14 @@ def build(analysis: dict, pid: int, overrides: list[dict] | None = None,
             #   (a window the size of the experimenter's wins over slide scraps);
             # - a remaining window with nobody recognised could be anyone: left out, flagged.
             cands = [t for t in s["tiles"] if t["pid"] is None and t.get("live") and not overlaps_peer(t["box"])]
+            if prev_box is not None and exp_boxes and prev_others \
+                    and any(iou(a, b) >= 0.8 for a in exp_boxes for b in prev_others):
+                # The other person's window stands where it stood when the child's was last
+                # known: the layout is the same. The child's window is then where it was,
+                # or (moved along the strip) still a window of that size. Anything else
+                # alive on screen is a piece of the shared slide, not a window.
+                cands = [t for t in cands if iou(t["box"], prev_box) >= 0.5
+                         or _sized_like(t["box"], [prev_box] + exp_boxes)]
             recent = prev_box is not None and s["t"] - prev_t <= CONTINUE_GAP
             cont = [t for t in cands if recent and iou(t["box"], prev_box) >= 0.5]
             if cont:
