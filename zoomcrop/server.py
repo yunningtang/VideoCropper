@@ -1491,6 +1491,15 @@ def steady(jid: str, t: float, box: list) -> list:
     return [int(mode([r[i] for r in near])) for i in range(4)]
 
 
+@app.get("/api/jobs/{jid}/repair")
+def repair(jid: str):
+    """Where the child's window was on the frames the audit found jumping: fixes for the
+    page to save like any other ([{"start", "end", "box"}, ...]). Nothing is changed here."""
+    get_job(jid)
+    from . import audit
+    return audit.propose(jid)
+
+
 @app.get("/api/jobs/{jid}/tiles")
 def tiles(jid: str):
     """Every video tile found at every analysed moment, for the page's snap-to-tile:

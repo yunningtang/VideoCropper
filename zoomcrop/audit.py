@@ -182,6 +182,109 @@ def audit(jid: str) -> dict:
             "face_share": round(sum(face_ok) / max(1, len(face_ok)), 3), "issues": issues}
 
 
+# -- repair ---------------------------------------------------------------------
+FIND_MIN = 0.72      # how alike (0..1) the picture at the found place must be to the window just before or after
+FIND_W = 640         # frames are searched at this width
+REPAIR_KINDS = ("flash", "white")
+REPAIR_MAX_S = 2.0
+
+
+def propose(jid: str) -> list:
+    """For each flash the audit found: where the child's window really was on those frames.
+
+    The window looked the same a frame earlier and a frame later; it is searched for, by
+    that picture, on each frame of the flash in the source video. Returns fixes in the
+    form the page saves ([{"start", "end", "box"}, ...]); frames on which the window is
+    found nowhere (it is not on screen, or is being redrawn) are left as they are."""
+    import cv2
+    from .motion import box_at
+    d = JOBDIR / jid
+    job = json.loads((d / "job.json").read_text(encoding="utf-8"))
+    segs = json.loads((d / "segments.json").read_text(encoding="utf-8"))
+    try:
+        found = json.loads((d / "audit.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if found.get("rev") != job.get("output_rev") or found.get("rev") != job.get("rev"):
+        return []
+
+    def seg_at(t):
+        return next((s for s in segs if s["start"] <= t < s["end"]), None)
+
+    spans = []
+    for x in found.get("issues") or []:
+        if x["kind"] not in REPAIR_KINDS or x["end"] - x["start"] > REPAIR_MAX_S:
+            continue
+        if spans and x["start"] <= spans[-1][1] + 0.05:
+            spans[-1][1] = max(spans[-1][1], x["end"])
+        else:
+            spans.append([x["start"], x["end"]])
+    fixes = []
+    if not spans:
+        return fixes
+    with av.open(job["src"]) as c:
+        v = c.streams.video[0]
+        v.thread_type = "AUTO"
+        for a, b in spans:
+            c.seek(int(max(0.0, a - 1.0) / v.time_base), stream=v)
+            frames = []
+            for fr in c.decode(v):
+                t = float(fr.time or 0.0)
+                if t < a - 0.25:
+                    continue
+                k = FIND_W / fr.width
+                frames.append((t, fr.reformat(width=FIND_W, height=int(round(fr.height * k)) // 2 * 2, format="gray").to_ndarray()))
+                if t >= b + 0.1:
+                    break
+            if len(frames) < 3:
+                continue
+            k = FIND_W / v.width
+            H = frames[0][1].shape[0]
+
+            def cut(img, box):
+                x0, y0 = max(0, int(round(box[0] * k))), max(0, int(round(box[1] * k)))
+                x1, y1 = min(FIND_W, int(round(box[2] * k))), min(H, int(round(box[3] * k)))
+                return (img[y0:y1, x0:x1], x0 - box[0] * k, y0 - box[1] * k) if x1 - x0 >= 24 and y1 - y0 >= 16 else None
+
+            bad = [i for i, (t, _) in enumerate(frames) if a - 1e-3 <= t < b - 1e-3]
+            if not bad or bad[0] == 0 or bad[-1] + 1 >= len(frames):
+                continue
+            tmpl = []
+            for i in (bad[0] - 1, bad[-1] + 1):  # the last good frame before, the first good one after
+                s = seg_at(frames[i][0])
+                box = box_at(s, frames[i][0]) if s and s.get("box") and "manual" not in s["flags"] else None
+                part = cut(frames[i][1], box) if box else None
+                if part is not None and part[0].std() > 8:  # a flat patch matches everywhere
+                    tmpl.append((part, box))
+            if not tmpl:
+                continue
+            for i in bad:
+                t, img = frames[i]
+                s = seg_at(t)
+                if s is None or "manual" in (s.get("flags") or []):
+                    continue
+                best = None
+                for (patch, dx, dy), box in tmpl:
+                    if patch.shape[0] > img.shape[0] or patch.shape[1] > img.shape[1]:
+                        continue
+                    res = cv2.matchTemplate(img, patch, cv2.TM_CCOEFF_NORMED)
+                    _, score, _, loc = cv2.minMaxLoc(res)
+                    if best is None or score > best[0]:
+                        x0, y0 = (loc[0] - dx) / k, (loc[1] - dy) / k
+                        best = (score, [int(round(x0)), int(round(y0)), int(round(x0)) + box[2] - box[0], int(round(y0)) + box[3] - box[1]])
+                if best is None or best[0] < FIND_MIN:
+                    continue
+                now = box_at(s, t) if s.get("box") else None
+                if now is not None and _iou(now, best[1]) >= 0.9:
+                    continue  # the crop is on the window: the picture itself changed
+                end = frames[i + 1][0]
+                if fixes and abs(fixes[-1]["end"] - t) < 1e-3 and max(abs(p - q) for p, q in zip(fixes[-1]["box"], best[1])) <= 3:
+                    fixes[-1]["end"] = round(end, 4)
+                else:
+                    fixes.append({"start": round(t, 4), "end": round(end, 4), "box": best[1], "score": round(float(best[0]), 2)})
+    return fixes
+
+
 def _one(jid):
     t0 = time.time()
     try:
