@@ -278,6 +278,10 @@ kbd { font: inherit; font-size: 10.5px; border: 1px solid var(--line2); border-r
 .ovs li .none { border-top: 0; }
 .ovs button { min-height: 20px; padding: 0 6px; font-size: 11px; }
 #saveNote { color: var(--muted); }
+.ctx{position:fixed;z-index:50;min-width:210px;padding:4px;border-radius:6px;background:var(--raised);border:1px solid var(--line2);box-shadow:0 6px 24px rgba(0,0,0,.45);font-size:13px}
+.ctx button{display:block;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:4px;background:none;color:inherit;font:inherit;cursor:pointer}
+.ctx button:hover,.ctx button:focus-visible{background:var(--panel)}
+.ctx button.danger{color:#ff8a80}
 </style>
 </head>
 <body>
@@ -457,6 +461,7 @@ function renderList() {
   const words = S.q.toLowerCase().split(/\s+/).filter(Boolean);
   const hay = j => `${j.name} ${j.label || ""} ${j.batch || ""} ${j.child_name || ""}`.toLowerCase();
   const shown = S.jobs.filter(GROUPS[S.filter][1]).filter(j => !S.batch || j.batch === S.batch).filter(j => !words.length || words.every(w => hay(j).includes(w)));
+  S.shown = shown.map(j => j.id);  // what "Remove all shown" in the right-click menu acts on
   const rows = shown.map(j => {
     const [label, cls] = chip(j);
     let meta = "";
@@ -487,6 +492,54 @@ function renderList() {
 $("#jobs").addEventListener("click", e => { const j = e.target.closest(".job[data-id]"); if (j) select(j.dataset.id); });
 // a row that reports progress is redrawn every second: the press alone selects it, so a click
 // that straddles a redraw is not lost
+// Right-click a video: remove it, or everything the list shows right now (a search for a
+// wrong batch's name, then one click, instead of opening the videos one by one).
+const closeCtx = () => document.querySelector(".ctx")?.remove();
+async function removeJobs(ids) {
+  let failed = 0;
+  for (const id of ids) {
+    if (S.sel === id) { if (R) R.dirty = false; S.sel = null; }
+    await api(`/api/jobs/${id}`, {method: "DELETE"}).catch(() => { failed++; });
+  }
+  await poll();
+  toast(failed ? `${plural(ids.length - failed, "video")} removed; ${failed} could not be removed (still being processed?).` : `${plural(ids.length, "video")} removed.`, !!failed);
+}
+$("#jobs").addEventListener("contextmenu", e => {
+  const row = e.target.closest(".job[data-id]"); if (!row) return;
+  e.preventDefault(); closeCtx();
+  const j = S.jobs.find(x => x.id === row.dataset.id); if (!j) return;
+  const shown = (S.shown || []).map(id => S.jobs.find(x => x.id === id)).filter(Boolean);
+  const m = document.createElement("div"); m.className = "ctx"; m.setAttribute("role", "menu");
+  m.innerHTML = `<button role="menuitem" class="danger" data-one>Remove "${esc(j.name)}"</button>` +
+    (shown.length > 1 ? `<button role="menuitem" class="danger" data-all>Remove all ${shown.length} videos shown…</button>` : "");
+  document.body.appendChild(m);
+  m.style.left = Math.min(e.clientX, innerWidth - m.offsetWidth - 8) + "px";
+  m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 8) + "px";
+  m.querySelector("[data-one]").onclick = () => {
+    closeCtx();
+    const lose = j.status === "done" && exportState(j) !== "current" ? "
+Its cropped result has not been exported (or changed since) and will be discarded." : "";
+    if (confirm(`Remove "${j.name}"?${lose}
+This cannot be undone. Anything you already exported is kept.`)) removeJobs([j.id]);
+  };
+  const all = m.querySelector("[data-all]");
+  if (all) all.onclick = () => {
+    closeCtx();
+    const conf = shown.filter(x => x.reviewed).length, fixed = shown.filter(x => x.n_overrides).length;
+    const warn = (conf ? `
+${plural(conf, "of them is", "of them are")} confirmed.` : "") + (fixed ? `
+${plural(fixed, "of them has", "of them have")} manual fixes.` : "");
+    const names = shown.slice(0, 6).map(x => x.name).join(", ") + (shown.length > 6 ? ", …" : "");
+    if (confirm(`Remove the ${shown.length} videos shown in the list right now?
+
+${names}${warn}
+
+This cannot be undone. Anything you already exported is kept.`)) removeJobs(shown.map(x => x.id));
+  };
+});
+addEventListener("pointerdown", e => { if (!e.target.closest(".ctx")) closeCtx(); }, true);
+addEventListener("keydown", e => { if (e.key === "Escape") closeCtx(); });
+addEventListener("scroll", closeCtx, true);
 $("#jobs").addEventListener("pointerdown", e => { const j = e.button === 0 && e.target.closest(".job[data-id]"); if (j) select(j.dataset.id); });
 $("#filters").addEventListener("click", e => { const b = e.target.closest("[data-f]"); if (b) { S.filter = b.dataset.f; renderList(); } });
 $("#batchSel").onchange = e => { S.batch = e.target.value; renderList(); };
