@@ -517,24 +517,16 @@ $("#jobs").addEventListener("contextmenu", e => {
   m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 8) + "px";
   m.querySelector("[data-one]").onclick = () => {
     closeCtx();
-    const lose = j.status === "done" && exportState(j) !== "current" ? "
-Its cropped result has not been exported (or changed since) and will be discarded." : "";
-    if (confirm(`Remove "${j.name}"?${lose}
-This cannot be undone. Anything you already exported is kept.`)) removeJobs([j.id]);
+    const lose = j.status === "done" && exportState(j) !== "current" ? "\nIts cropped result has not been exported (or changed since) and will be discarded." : "";
+    if (confirm(`Remove "${j.name}"?${lose}\nThis cannot be undone. Anything you already exported is kept.`)) removeJobs([j.id]);
   };
   const all = m.querySelector("[data-all]");
   if (all) all.onclick = () => {
     closeCtx();
     const conf = shown.filter(x => x.reviewed).length, fixed = shown.filter(x => x.n_overrides).length;
-    const warn = (conf ? `
-${plural(conf, "of them is", "of them are")} confirmed.` : "") + (fixed ? `
-${plural(fixed, "of them has", "of them have")} manual fixes.` : "");
+    const warn = (conf ? `\n${plural(conf, "of them is", "of them are")} confirmed.` : "") + (fixed ? `\n${plural(fixed, "of them has", "of them have")} manual fixes.` : "");
     const names = shown.slice(0, 6).map(x => x.name).join(", ") + (shown.length > 6 ? ", …" : "");
-    if (confirm(`Remove the ${shown.length} videos shown in the list right now?
-
-${names}${warn}
-
-This cannot be undone. Anything you already exported is kept.`)) removeJobs(shown.map(x => x.id));
+    if (confirm(`Remove the ${shown.length} videos shown in the list right now?\n\n${names}${warn}\n\nThis cannot be undone. Anything you already exported is kept.`)) removeJobs(shown.map(x => x.id));
   };
 });
 addEventListener("pointerdown", e => { if (!e.target.closest(".ctx")) closeCtx(); }, true);
