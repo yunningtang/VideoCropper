@@ -274,8 +274,9 @@ def load_state():
             enqueue(job, "analyze")
         elif job["status"] == "rendering":
             enqueue(job, "render")
-        elif job["status"] == "done" and job.get("tl_version") != timeline.VERSION and job.get("child_pid") is not None                 and (JOBDIR / job["id"] / "analysis.json").exists():
+        elif job["status"] == "done" and job.get("tl_version") != timeline.VERSION and job.get("child_pid") is not None and not job.get("reviewed")                 and (JOBDIR / job["id"] / "analysis.json").exists():
             # the timeline rules changed since this video was finished: rebuild its segments from
+            # (a confirmed video is what someone looked at and accepted: new rules never touch it)
             # the analysis (seconds) and refresh the preview file; nothing is analysed again
             try:
                 analysis = read_json(JOBDIR / job["id"] / "analysis.json")
