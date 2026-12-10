@@ -347,28 +347,38 @@ def check(job, base, dispo) -> dict:
     return e
 
 
-def dispose(name, at, verdict, note):
+def record(job, at, verdict, note) -> list:
+    """Writes down what was decided about the audit mark(s) at `at` seconds of one video,
+    with a picture of the moment. Raises ValueError when there is nothing to decide on."""
     if verdict not in VERDICTS:
-        sys.exit(f"verdict must be one of {VERDICTS}")
-    jobs = [j for j in (_read(f) for f in JOBDIR.glob("*/job.json")) if j and j["name"].startswith(name)]
-    if len(jobs) != 1:
-        sys.exit(f"{len(jobs)} videos start with {name!r}")
-    job = jobs[0]
+        raise ValueError(f"verdict must be one of {VERDICTS}")
     marks, stale = audit_marks(job, _read(JOBDIR / job["id"] / "audit.json"))
     if stale:
-        sys.exit(stale)
+        raise ValueError(stale)
     hit = [m for m in marks if m["start"] - 0.3 <= at <= m["end"] + 0.3]
     if not hit:
-        sys.exit(f"no audit mark at {at}s; marks: " + ", ".join(f"{m['kind']} {m['start']:.2f}" for m in marks))
+        raise ValueError(f"no audit mark at {at}s; marks: " + ", ".join(f"{m['kind']} {m['start']:.2f}" for m in marks))
     dispo = _read(DISPOSED, {})
+    done = []
     for m in hit:
         ev = _evidence(job, m)
         rows = [d for d in dispo.get(job["id"], []) if not (d["kind"] == m["kind"] and abs(d["start"] - m["start"]) < 0.3)]
         rows.append({"kind": m["kind"], "start": m["start"], "end": m["end"], "verdict": verdict, "note": note,
                      "rev": job.get("rev"), "evidence": ev, "at": time.strftime("%Y-%m-%d %H:%M")})
         dispo[job["id"]] = rows
-        print(f"{job['name']} {m['kind']} {m['start']:.2f}-{m['end']:.2f}: {verdict} ({ev})")
+        done.append(f"{job['name']} {m['kind']} {m['start']:.2f}-{m['end']:.2f}: {verdict} ({ev})")
     _write(DISPOSED, dispo)
+    return done
+
+
+def dispose(name, at, verdict, note):
+    jobs = [j for j in (_read(f) for f in JOBDIR.glob("*/job.json")) if j and j["name"].startswith(name)]
+    if len(jobs) != 1:
+        sys.exit(f"{len(jobs)} videos start with {name!r}")
+    try:
+        print(*record(jobs[0], at, verdict, note), sep=chr(10))
+    except ValueError as e:
+        sys.exit(str(e))
 
 
 def _evidence(job, m) -> str:

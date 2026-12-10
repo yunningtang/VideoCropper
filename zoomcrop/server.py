@@ -1322,6 +1322,37 @@ def gates_status():
         return {"videos": {}, "count": {}, "written": None}
 
 
+@app.post("/api/gates/dispose")
+async def gates_dispose(request: Request):
+    """Records decisions about audit marks: {"items": [{"id", "at", "verdict", "note"}]}.
+    Nothing about the crop changes; zoomcrop.gates reads the record at its next run."""
+    from . import gates
+    body = await request.json()
+    out = []
+    for it in body.get("items") or []:
+        try:
+            out += gates.record(dict(get_job(it["id"])), float(it["at"]), it["verdict"], str(it.get("note") or ""))
+        except (ValueError, KeyError, HTTPException, OSError) as e:
+            out.append(f"{it.get('id')} {it.get('at')}: NOT RECORDED, {e}")
+    return {"done": out}
+
+
+gates_proc: list = []
+
+
+@app.post("/api/gates/run")
+async def gates_run(request: Request):
+    """Starts the checks in a process of their own (one at a time): {"names": [...]} or all."""
+    import subprocess
+    body = await request.json()
+    if gates_proc and gates_proc[-1].poll() is None:
+        return {"started": False, "running": True}
+    names = [str(n) for n in body.get("names") or [] if not str(n).startswith("-")]
+    gates_proc.append(subprocess.Popen([sys.executable, "-m", "zoomcrop.gates", *names], cwd=str(ROOT),
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    return {"started": True}
+
+
 @app.get("/api/gates/evidence/{name}")
 def gates_evidence(name: str):
     f = WORK / "gates" / "evidence" / Path(name).name
