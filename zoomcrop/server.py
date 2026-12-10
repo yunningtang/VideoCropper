@@ -1313,6 +1313,23 @@ def delete_job(jid: str):
     return {"ok": True}
 
 
+@app.get("/api/gates")
+def gates_status():
+    """What `python -m zoomcrop.gates` last wrote: per video, which of the five checks pass."""
+    try:
+        return read_json(WORK / "gates" / "status.json")
+    except (OSError, ValueError):
+        return {"videos": {}, "count": {}, "written": None}
+
+
+@app.get("/api/gates/evidence/{name}")
+def gates_evidence(name: str):
+    f = WORK / "gates" / "evidence" / Path(name).name
+    if not f.exists() or f.suffix != ".jpg":
+        raise HTTPException(404)
+    return FileResponse(f)
+
+
 @app.get("/api/jobs/{jid}/thumb/{name}")
 def thumb(jid: str, name: str):
     get_job(jid)
