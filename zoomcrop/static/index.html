@@ -461,7 +461,7 @@ function renderList() {
   const words = S.q.toLowerCase().split(/\s+/).filter(Boolean);
   const hay = j => `${j.name} ${j.label || ""} ${j.batch || ""} ${j.child_name || ""}`.toLowerCase();
   const shown = S.jobs.filter(GROUPS[S.filter][1]).filter(j => !S.batch || j.batch === S.batch).filter(j => !words.length || words.every(w => hay(j).includes(w)));
-  S.shown = shown.map(j => j.id);  // what "Remove all shown" in the right-click menu acts on
+  S.listed = shown.map(j => j.id);  // what "Remove all shown" in the right-click menu acts on
   const rows = shown.map(j => {
     const [label, cls] = chip(j);
     let meta = "";
@@ -508,7 +508,7 @@ $("#jobs").addEventListener("contextmenu", e => {
   const row = e.target.closest(".job[data-id]"); if (!row) return;
   e.preventDefault(); closeCtx();
   const j = S.jobs.find(x => x.id === row.dataset.id); if (!j) return;
-  const shown = (S.shown || []).map(id => S.jobs.find(x => x.id === id)).filter(Boolean);
+  const shown = (S.listed || []).map(id => S.jobs.find(x => x.id === id)).filter(Boolean);
   const m = document.createElement("div"); m.className = "ctx"; m.setAttribute("role", "menu");
   m.innerHTML = `<button role="menuitem" class="danger" data-one>Remove "${esc(j.name)}"</button>` +
     (shown.length > 1 ? `<button role="menuitem" class="danger" data-all>Remove all ${shown.length} videos shown…</button>` : "");
