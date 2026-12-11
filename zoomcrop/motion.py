@@ -39,32 +39,54 @@ SMOOTH = 5         # keyframes: median window that removes a measurement flippin
 CACHE_VERSION = "v2"
 
 
-def _key(t0: float, t1: float, a, z) -> str:
-    return f"{CACHE_VERSION}:{t0:.3f}-{t1:.3f}-{','.join(map(str, a))}-{','.join(map(str, z))}"
+def _key(t0: float, t1: float, a, z, anchors=()) -> str:
+    k = f"{CACHE_VERSION}:{t0:.3f}-{t1:.3f}-{','.join(map(str, a))}-{','.join(map(str, z))}"
+    if anchors:  # runs without hand-set readings keep the key (and the cached path) they had
+        k += "-a" + ";".join(f"{s:.3f},{e:.3f},{','.join(map(str, b))}" for s, e, b in anchors)
+    return k
+
+
+ANCHOR_MAX = 0.5   # s: a hand-set box shorter than this is one reading of a moving window, not a held crop
+
+
+def _anchor(s: dict) -> bool:
+    """A box set by hand (or by the flash repair) for a frame or a few: where the window
+    was at that moment. It is a point the per-frame path goes through, not a stop."""
+    return bool(s.get("box")) and "manual" in s["flags"] and not s.get("to") and s["end"] - s["start"] < ANCHOR_MAX
+
+
+def _blocked(s: dict) -> bool:
+    return "manual" in s["flags"] and not _anchor(s)
 
 
 def runs(segments: list[dict]) -> list[tuple[int, int]]:
     """(first, last) indices of segments that make up each run of steps: short
-    segments between two windows at different places, none of them set by hand."""
+    segments between two windows at different places, none of them a crop held by
+    hand. Boxes set by hand for single frames belong to the run they lie in: a run of
+    frame-by-frame fixes with the automatic boxes left between them is one movement."""
     out = []
     i = 0
     n = len(segments)
     while i < n - 1:
         a, b = segments[i], segments[i + 1]
-        if not (a["box"] and b["box"]) or "manual" in a["flags"] or "manual" in b["flags"] \
-                or iou(a["box"], b["box"]) >= SAME_IOU:
+        if not (a["box"] and b["box"]) or _blocked(a) or _blocked(b) \
+                or (iou(a["box"], b["box"]) >= SAME_IOU and not _anchor(b)):
             i += 1
             continue
         # a step at the boundary i|i+1: extend over following steps that come soon after
         j = i + 1
         while j < n - 1 and segments[j]["box"] and segments[j + 1]["box"] \
-                and "manual" not in segments[j + 1]["flags"] \
+                and not _blocked(segments[j + 1]) \
                 and segments[j]["end"] - segments[j]["start"] <= JOIN \
-                and iou(segments[j]["box"], segments[j + 1]["box"]) < SAME_IOU \
+                and (iou(segments[j]["box"], segments[j + 1]["box"]) < SAME_IOU
+                     or _anchor(segments[j]) or _anchor(segments[j + 1])) \
                 and segments[j + 1]["start"] - segments[i]["end"] <= MAX_RUN:
             j += 1
-        out.append((i, j))
-        i = j
+        if _anchor(segments[j]) and j > i + 1:
+            j -= 1  # a run ends on a window that stays, not on a single-frame reading
+        if not _anchor(segments[j]):
+            out.append((i, j))
+        i = max(j, i + 1)
     return out
 
 
@@ -162,8 +184,10 @@ class Tracker:
         return False
 
 
-def _track_window(path: str, t0: float, t1: float, a, z) -> list | None:
-    """Per-frame boxes from a (at t0) to z (at t1), or None when the window was lost."""
+def _track_window(path: str, t0: float, t1: float, a, z, anchors=()) -> list | None:
+    """Per-frame boxes from a (at t0) to z (at t1), or None when the window was lost.
+    anchors: (start, end, box) readings set by hand; on those frames the window is where
+    the reading says, and the search goes on from there."""
     keys = []
     with av.open(path) as c:
         v = c.streams.video[0]
@@ -181,6 +205,13 @@ def _track_window(path: str, t0: float, t1: float, a, z) -> list | None:
             if tr is None:
                 tr = Tracker(gray, a)
                 tr.snap(gray)
+                keys.append([round(t, 4), list(tr.box)])
+                continue
+            hit = next((b for s0, e0, b in anchors if s0 - 1e-3 <= t < e0 - 1e-3), None)
+            if hit is not None:
+                tr.box = [int(v) for v in hit]
+                tr.tmpl = tr._crop(gray, tr.box)
+                lost = 0
                 keys.append([round(t, 4), list(tr.box)])
                 continue
             score = tr.step(gray)
@@ -201,6 +232,21 @@ def _track_window(path: str, t0: float, t1: float, a, z) -> list | None:
     if iou(keys[-1][1], z) < 0.5:
         return None
     keys[-1][1] = list(z)
+    if anchors:
+        # one size from start to end unless the window itself changed size: readings of the
+        # same window that differ by a few pixels make the picture pulse
+        arr = np.array([b for _, b in keys], dtype=float)
+        w, h = arr[:, 2] - arr[:, 0], arr[:, 3] - arr[:, 1]
+        mw, mh = float(np.median(w)), float(np.median(h))
+        if np.abs(w - mw).max() <= 0.06 * mw and np.abs(h - mh).max() <= 0.06 * mh:
+            cx, cy = (arr[:, 0] + arr[:, 2]) / 2, (arr[:, 1] + arr[:, 3]) / 2
+            zw, zh = z[2] - z[0], z[3] - z[1]
+            if abs(zw - mw) <= 0.06 * mw:
+                mw, mh = float(zw), float(zh)
+            keys = [[t, [int(round(cx[i] - mw / 2)), int(round(cy[i] - mh / 2)),
+                         int(round(cx[i] - mw / 2)) + int(round(mw)), int(round(cy[i] - mh / 2)) + int(round(mh))]]
+                    for i, (t, _) in enumerate(keys)]
+            keys[-1][1] = list(z)
     # a running median over the boxes: a measurement that flips between two readings
     # from frame to frame becomes one steady box, while a real move passes through
     if len(keys) >= SMOOTH:
@@ -242,11 +288,12 @@ def refine(src: str | Path, segments: list[dict], cache_file: str | Path | None 
         t0 = max(first["start"], first["end"] - PAD)
         t1 = min(last["end"], last["start"] + PAD)
         a, z = first["box"], last["box"]
-        key = _key(t0, t1, a, z)
+        anchors = tuple((s["start"], s["end"], tuple(s["box"])) for s in segments[i + 1:j] if _anchor(s))
+        key = _key(t0, t1, a, z, anchors)
         path = cache.get(key)
         if path is None and compute:
             try:
-                path = _track_window(str(src), t0, t1, a, z)
+                path = _track_window(str(src), t0, t1, a, z, anchors)
             except (OSError, av.FFmpegError):
                 path = None
             cache[key] = path or "none"  # "none": not followed (an instant switch): left as cuts
