@@ -232,21 +232,20 @@ def _track_window(path: str, t0: float, t1: float, a, z, anchors=()) -> list | N
     if iou(keys[-1][1], z) < 0.5:
         return None
     keys[-1][1] = list(z)
-    if anchors:
-        # one size from start to end unless the window itself changed size: readings of the
-        # same window that differ by a few pixels make the picture pulse
-        arr = np.array([b for _, b in keys], dtype=float)
-        w, h = arr[:, 2] - arr[:, 0], arr[:, 3] - arr[:, 1]
-        mw, mh = float(np.median(w)), float(np.median(h))
-        if np.abs(w - mw).max() <= 0.06 * mw and np.abs(h - mh).max() <= 0.06 * mh:
-            cx, cy = (arr[:, 0] + arr[:, 2]) / 2, (arr[:, 1] + arr[:, 3]) / 2
-            zw, zh = z[2] - z[0], z[3] - z[1]
-            if abs(zw - mw) <= 0.06 * mw:
-                mw, mh = float(zw), float(zh)
-            keys = [[t, [int(round(cx[i] - mw / 2)), int(round(cy[i] - mh / 2)),
-                         int(round(cx[i] - mw / 2)) + int(round(mw)), int(round(cy[i] - mh / 2)) + int(round(mh))]]
-                    for i, (t, _) in enumerate(keys)]
-            keys[-1][1] = list(z)
+    if anchors and abs((z[2] - z[0]) - (a[2] - a[0])) <= 0.06 * (a[2] - a[0]):
+        # The window is the same size before and after: it was dragged, not resized. Its
+        # readings on the way differ by a few pixels (the search tries several scales, the
+        # hand-set boxes have their own), and a crop that changes size from frame to frame
+        # makes the picture pulse. Keep each reading's centre; let the size go evenly from
+        # the box before to the box after.
+        n = len(keys) - 1
+        for i, (t, b) in enumerate(keys[:-1]):
+            f = i / max(1, n)
+            w = a[2] - a[0] + ((z[2] - z[0]) - (a[2] - a[0])) * f
+            h = a[3] - a[1] + ((z[3] - z[1]) - (a[3] - a[1])) * f
+            cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+            x0, y0 = int(round(cx - w / 2)), int(round(cy - h / 2))
+            keys[i][1] = [x0, y0, x0 + int(round(w)), y0 + int(round(h))]
     # a running median over the boxes: a measurement that flips between two readings
     # from frame to frame becomes one steady box, while a real move passes through
     if len(keys) >= SMOOTH:
